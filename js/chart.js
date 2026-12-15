@@ -441,7 +441,9 @@ class Chart {
       lines.push(['● WAIT', C.muted, 13]);
       lines.push([`${voted} indicators voting · ${lean}`, C.text, 11]);
     }
-    if (st.closed) lines.push([`History: ${st.winRate.toFixed(0)}% of ${st.closed} signals hit target (break-even ${st.breakEven.toFixed(0)}%)`, st.winRate >= st.breakEven ? C.upText : C.downText, 10]);
+    if (st.closed) lines.push(isFinite(st.breakEven)
+      ? [`History: ${st.winRate.toFixed(0)}% of ${st.closed} signals hit target (break-even ${st.breakEven.toFixed(0)}%)`, st.winRate >= st.breakEven ? C.upText : C.downText, 10]
+      : [`History: ${st.closed} signals, ${st.winRate.toFixed(0)}% won, net ${st.netR >= 0 ? '+' : ''}${st.netR.toFixed(1)}R`, st.netR >= 0 ? C.upText : C.downText, 10]);
     lines.push([`Next ${f.H} bars, 68% range: ${fmtNum(f.cone.lo1[f.H], dec)} – ${fmtNum(f.cone.up1[f.H], dec)}`, C.muted, 10]);
     ctx.save(); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     let w = 0; for (const [t, , s] of lines) { ctx.font = `${s >= 13 ? 700 : 500} ${s}px Inter, system-ui, sans-serif`; w = Math.max(w, ctx.measureText(t).width); }
@@ -781,9 +783,9 @@ class Chart {
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x - w / 2, ty - 7, w, 14, 3) : ctx.rect(x - w / 2, ty - 7, w, 14); ctx.fill();
       ctx.fillStyle = '#fff'; ctx.fillText(buy ? 'BUY' : 'SELL', x, ty + 0.5);
       if (e.exitI != null && e.exitI <= i1) { // dotted line to where the stop / target was hit
-        const ex = this.xOf(e.exitI), ey = this.py(e.result === 'win' ? e.tp : e.sl);
+        const ex = this.xOf(e.exitI), ey = this.py(e.exitPx != null ? e.exitPx : e.result === 'win' ? e.tp : e.sl);
         ctx.strokeStyle = hexA(e.result === 'win' ? up : dn, 0.55); ctx.setLineDash([2, 3]); ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(x, this.py(e.price)); ctx.lineTo(ex, ey); ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(x, this.py(e.entry != null ? e.entry : e.price)); ctx.lineTo(ex, ey); ctx.stroke(); ctx.setLineDash([]);
       }
     }
     ctx.globalAlpha = 1;

@@ -111,7 +111,40 @@ const SIGNALS = (() => {
     return { dir: out, label: h[1] };
   }
 
-  function statsOf(list, slM, tpM) {
+  /* One trade, stepped candle by candle (backtest) or price by price (paper trading).
+     R = profit in units of the starting stop distance. A candle that touches both stop and target counts as
+     the stop (conservative). Exit styles:
+       fixed   — stop and target stay where they are
+       be      — stop moves to the entry once price reaches +1R
+       partial — half the position is closed at +1R, the rest runs to the target with the stop at the entry
+       trail   — no target; the stop follows the best price at the same distance (never moves back) */
+  const EXITS = { fixed: 'Fixed stop + target', be: 'Breakeven at +1R', partial: 'Half off at +1R', trail: 'Trailing stop' };
+  function newTrade(dir, entry, risk, rr, mode) {
+    return { dir, entry, risk, rr, mode: EXITS[mode] ? mode : 'fixed', stop: entry - dir * risk, tp: mode === 'trail' ? NaN : entry + dir * risk * rr, best: entry, half: false, done: false };
+  }
+  function closeTrade(T, px, type) {
+    T.done = true; T.exitPx = px; T.exitType = type;
+    T.grossR = (T.half ? 0.5 : 0) + (T.half ? 0.5 : 1) * (px - T.entry) * T.dir / T.risk;
+    return T;
+  }
+  function stepTrade(T, hi, lo) {
+    if (T.done) return T;
+    const d = T.dir, fav = d > 0 ? hi : lo;
+    if (d > 0 ? lo <= T.stop : hi >= T.stop) return closeTrade(T, T.stop, Math.abs(T.stop - T.entry) < T.risk * 1e-6 ? 'breakeven' : (T.stop - T.entry) * d > 0 ? 'trail' : 'stop');
+    const oneR = T.entry + d * T.risk;
+    if ((T.mode === 'be' || T.mode === 'partial') && (fav - oneR) * d >= 0) {
+      if (T.mode === 'partial' && !T.half) T.half = true;
+      if ((T.stop - T.entry) * d < 0) T.stop = T.entry;
+    }
+    if (isFinite(T.tp) && (fav - T.tp) * d >= 0) return closeTrade(T, T.tp, 'target');
+    if (T.mode === 'trail') {
+      if ((fav - T.best) * d > 0) T.best = fav;
+      const s2 = T.best - d * T.risk; if ((s2 - T.stop) * d > 0) T.stop = s2;
+    }
+    return T;
+  }
+
+  function statsOf(list, slM, tpM, mode) {
     const done = list.filter(e => e.result === 'win' || e.result === 'loss');
     const wins = done.filter(e => e.result === 'win').length, netR = done.reduce((s, e) => s + e.R, 0);
     const avgCost = done.length ? done.reduce((s, e) => s + (e.costR || 0), 0) / done.length : 0;
@@ -125,7 +158,7 @@ const SIGNALS = (() => {
       total: list.length, closed: done.length, wins, losses: done.length - wins,
       winRate: done.length ? wins / done.length * 100 : NaN, netR, avgR: done.length ? netR / done.length : NaN,
       // with costs, a win pays (rr − c) and a loss costs (1 + c), so break-even = (1 + c) / (rr + 1)
-      breakEven: 100 * (1 + avgCost) / (tpM / slM + 1), avgCostR: avgCost,
+      breakEven: !mode || mode === 'fixed' ? 100 * (1 + avgCost) / (tpM / slM + 1) : NaN, avgCostR: avgCost,
       pf: grossL > 0 ? grossW / grossL : NaN, maxDD, maxStreak,
       open: list.filter(e => e.result === 'open').length,
     };
@@ -160,30 +193,39 @@ const SIGNALS = (() => {
     const events = [], lastClosed = N - 2;
     for (let i = 1; i <= lastClosed; i++) if (state[i] && state[i] !== state[i - 1]) events.push({ i, t: b[i].t, dir: state[i], price: b[i].c });
 
-    // test each signal: ATR stop & target, whichever is hit first (both in one candle = counted as loss).
-    // Spread + fees are charged on every trade, in R (cost ÷ stop distance).
-    const slM = +cfg.sl || 1.5, tpM = +cfg.tp || 3;
-    for (const e of events) {
-      const a = c.atr[e.i]; if (!fin(a) || !(a > 0)) { e.result = 'n/a'; continue; }
-      e.sl = e.price - e.dir * slM * a; e.tp = e.price + e.dir * tpM * a; e.result = 'open';
-      e.costR = (e.price * costPct / 100) / (slM * a);
-      for (let j = e.i + 1; j < N; j++) {
-        const hitSL = e.dir > 0 ? b[j].l <= e.sl : b[j].h >= e.sl, hitTP = e.dir > 0 ? b[j].h >= e.tp : b[j].l <= e.tp;
-        if (hitSL) { e.result = 'loss'; e.R = -1 - e.costR; e.exitI = j; break; }
-        if (hitTP) { e.result = 'win'; e.R = tpM / slM - e.costR; e.exitI = j; break; }
-      }
+    // Test each signal. The signal is only known when its candle CLOSES, so the trade is entered at the
+    // NEXT candle's open. Stop = slM × ATR, target = tpM × ATR from that entry. Spread + fees are charged
+    // on every trade, in R (cost ÷ stop distance).
+    const slM = +cfg.sl || 1.5, tpM = +cfg.tp || 3, mode = EXITS[cfg.exit] ? cfg.exit : 'fixed';
+    const simulate = m => events.map(e => {
+      const a = c.atr[e.i], ei = e.i + 1, r = { i: e.i, t: e.t, dir: e.dir, price: e.price, result: 'n/a' };
+      if (!fin(a) || !(a > 0) || !b[ei]) return r;
+      r.entry = b[ei].o; r.entryI = ei; r.risk = slM * a;
+      const T = newTrade(e.dir, r.entry, r.risk, tpM / slM, m);
+      r.sl = T.stop; r.tp = r.entry + e.dir * tpM * a; r.costR = (r.entry * costPct / 100) / r.risk; r.result = 'open';
+      for (let j = ei; j < N; j++) { stepTrade(T, b[j].h, b[j].l); if (T.done) { r.exitI = j; break; } }
+      if (T.done) { r.R = T.grossR - r.costR; r.exitPx = T.exitPx; r.exitType = T.exitType; r.result = r.R > 0 ? 'win' : 'loss'; }
+      return r;
+    });
+    const compare = {};
+    for (const m of Object.keys(EXITS)) {
+      const list = simulate(m);
+      compare[m] = statsOf(list, slM, tpM, m);
+      if (m === mode) list.forEach((r, k) => Object.assign(events[k], r));
     }
-    const stats = statsOf(events, slM, tpM);
+    const stats = statsOf(events, slM, tpM, mode);
+    stats.compare = compare; stats.mode = mode;
     // earlier 70% of the loaded candles vs the latest 30%: if the edge only shows up in one part, it isn't reliable
     const cut = Math.floor(N * 0.7);
-    stats.early = statsOf(events.filter(e => e.i < cut), slM, tpM);
-    stats.late = statsOf(events.filter(e => e.i >= cut), slM, tpM);
+    stats.early = statsOf(events.filter(e => e.i < cut), slM, tpM, mode);
+    stats.late = statsOf(events.filter(e => e.i >= cut), slM, tpM, mode);
     stats.cutT = b[cut] && b[cut].t;
 
     // votes on the last closed candle + the forming candle
     const at = i => V.map(v => { const r = v.f(i); return { id: v.id, name: v.name, v: r ? r[0] : null, txt: r ? r[1] : (v.idle || 'not enough data') }; });
     const i = Math.max(0, lastClosed);
-    const a = c.atr[i], dir = state[i], entry = b[i] ? b[i].c : NaN;
+    // a new signal on the last closed candle is entered at the open of the candle that is forming now
+    const a = c.atr[i], dir = state[i], entry = b[N - 1] ? b[N - 1].o : NaN;
 
     /* ---- forecast for the chart ----
        cone: where price is likely to be over the next H bars if it moves like it has recently
@@ -203,7 +245,7 @@ const SIGNALS = (() => {
     const barsToTP = winsArr.length ? Math.max(2, Math.round(winsArr.reduce((s, e) => s + (e.exitI - e.i), 0) / winsArr.length)) : 10;
     const le = events[events.length - 1];
     let trade = null;
-    if (dir && le && le.result === 'open' && le.dir === dir) trade = { dir, entry: le.price, sl: le.sl, tp: le.tp, i: le.i };
+    if (dir && le && le.result === 'open' && le.dir === dir) trade = { dir, entry: le.entry, sl: le.sl, tp: le.tp, i: le.i };
     else if (dir && fin(a)) trade = { dir, entry, sl: entry - dir * slM * a, tp: entry + dir * tpM * a, i };
     const forecast = { H, from: N - 1, price: P, cone, trade, barsToTP };
 
@@ -217,10 +259,40 @@ const SIGNALS = (() => {
       filters: { minAdx, adx: adx ? adx[i] : NaN, trend: trendMode, trendDir: trendAt(i), htfLabel: htf && htf.label, costPct },
       // the newest signal is "active" only while its direction still holds and its stop / target hasn't been hit
       activeEvent: le2 && le2.result === 'open' && le2.dir === dir ? le2 : null,
-      plan: dir && fin(a) ? { dir, entry, sl: entry - dir * slM * a, tp: entry + dir * tpM * a, atr: a, rr: tpM / slM } : null,
+      plan: dir && fin(a) ? (trade && trade.i !== i && le && le.result === 'open'
+        ? { dir, entry: le.entry, sl: le.sl, tp: le.tp, atr: a, rr: tpM / slM, since: le.i }
+        : { dir, entry, sl: entry - dir * slM * a, tp: entry + dir * tpM * a, atr: a, rr: tpM / slM }) : null,
       lastEvent: events[events.length - 1] || null, events, stats, th, scoreArr: score,
     };
   }
 
-  return { compute };
+  /* All indicators + SMC + signals for a list of bars. Shared by the website and the GitHub Action
+     that sends Telegram alerts (scripts/signal-check.mjs), so both see exactly the same signals. */
+  function analyse(b, tfMs, I, cfg, swingLen) {
+    const c = b.map(x => x.c);
+    const vol = b.map(x => x.v);
+    const calc = {
+      ema1: TA.ema(c, +I.ema1.len), ema2: TA.ema(c, +I.ema2.len), sma1: TA.sma(c, +I.sma1.len), sma2: TA.sma(c, +I.sma2.len),
+      ema50: TA.ema(c, 50), ema200: TA.ema(c, 200),
+      bb: TA.bollinger(b, +I.bb.len, +I.bb.mult), keltner: TA.keltner(b, +I.keltner.len, +I.keltner.mult),
+      donchian: TA.donchian(b, +I.donchian.len), vwap: TA.vwap(b),
+      ichimoku: TA.ichimoku(b, +I.ichimoku.t, +I.ichimoku.k, +I.ichimoku.s),
+      psar: TA.psar(b, +I.psar.step, +I.psar.max), supertrend: TA.supertrend(b, +I.supertrend.len, +I.supertrend.mult),
+      volSma: TA.sma(vol, 20), delta: TA.delta(b), cvd: TA.cvd(b),
+      rsi: TA.rsi(b, +I.rsi.len), macd: TA.macd(b, +I.macd.fast, +I.macd.slow, +I.macd.sig),
+      stoch: TA.stoch(b, +I.stoch.k, +I.stoch.d, +I.stoch.smooth), atr: TA.atr(b, +I.atr.len),
+      tdi: TA.tdi(b, +I.tdi.rsi, +I.tdi.price, +I.tdi.sig, +I.tdi.band),
+      dcf: TA.donchianForecast(b, Math.max(2, +I.dcf.len), Math.max(1, Math.round(+I.dcf.fc))),
+      fib: null, // Fibonacci is now a drawing tool (Auto Fib / Fib retracement in the drawing toolbar)
+      ast: I.ast.on ? TA.adaptiveSupertrend(b, +I.ast.len, +I.ast.mult, Math.max(20, Math.round(+I.ast.train))) : null,
+      sniper: TA.sniper(b, Math.max(2, +I.sniper.trend), Math.max(2, +I.sniper.fast), Math.max(2, +I.sniper.rsi), Math.max(1, +I.sniper.cool)),
+      adx: TA.adx(b, +I.adx.len), cci: TA.cci(b, +I.cci.len), obv: TA.obv(b), mfi: TA.mfi(b, +I.mfi.len), willr: TA.willr(b, +I.willr.len),
+    };
+    calc.ddiv = TA.deltaDivergence(b, calc.cvd, Math.max(2, Math.round(+I.ddiv.left)), Math.max(1, Math.round(+I.ddiv.right)));
+    const smc = SMC.compute(b, Math.max(2, +swingLen || 5), calc.atr);
+    const sig = compute(b, calc, smc, I, cfg, tfMs);
+    return { calc, smc, sig };
+  }
+
+  return { compute, analyse, newTrade, stepTrade, EXITS };
 })();

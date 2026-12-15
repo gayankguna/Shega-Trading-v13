@@ -6,7 +6,9 @@ const STORE_KEY = 'pulse.settings.v1';
 const DEFAULTS = {
   source: 'binance', symbol: 'XAUUSDT', demoSymbol: 'GC', tf: '1m', mode: 'candles',
   alignSpot: true, metalOffset: 0, mt5Symbol: 'XAUUSD', mt5Port: 8777,
-  sig: { th: 60, minVotes: 3, sl: 1.5, tp: 3, show: true, alert: false, minAdx: 20, trend: 'htf', cost: 0.01, newsMin: 15 },
+  sig: { th: 60, minVotes: 3, sl: 1.5, tp: 3, show: true, alert: false, minAdx: 20, trend: 'htf', cost: 0.01, newsMin: 15, exit: 'fixed' },
+  paper: { on: true },
+  guard: { on: true, lossR: 3, trades: 5 },
   risk: { account: 5000, pct: 1, units: 0 },
   tg: { token: '', chat: '', on: false },
   alerts: [],
@@ -249,31 +251,7 @@ class App {
     this.checkAlert();
   }
   // All indicators + SMC + signals for a list of bars (also used by the multi-timeframe backtest)
-  analyse(b, tf) {
-    const I = this.st.ind, c = b.map(x => x.c);
-    const vol = b.map(x => x.v);
-    const calc = {
-      ema1: TA.ema(c, +I.ema1.len), ema2: TA.ema(c, +I.ema2.len), sma1: TA.sma(c, +I.sma1.len), sma2: TA.sma(c, +I.sma2.len),
-      ema50: TA.ema(c, 50), ema200: TA.ema(c, 200),
-      bb: TA.bollinger(b, +I.bb.len, +I.bb.mult), keltner: TA.keltner(b, +I.keltner.len, +I.keltner.mult),
-      donchian: TA.donchian(b, +I.donchian.len), vwap: TA.vwap(b),
-      ichimoku: TA.ichimoku(b, +I.ichimoku.t, +I.ichimoku.k, +I.ichimoku.s),
-      psar: TA.psar(b, +I.psar.step, +I.psar.max), supertrend: TA.supertrend(b, +I.supertrend.len, +I.supertrend.mult),
-      volSma: TA.sma(vol, 20), delta: TA.delta(b), cvd: TA.cvd(b),
-      rsi: TA.rsi(b, +I.rsi.len), macd: TA.macd(b, +I.macd.fast, +I.macd.slow, +I.macd.sig),
-      stoch: TA.stoch(b, +I.stoch.k, +I.stoch.d, +I.stoch.smooth), atr: TA.atr(b, +I.atr.len),
-      tdi: TA.tdi(b, +I.tdi.rsi, +I.tdi.price, +I.tdi.sig, +I.tdi.band),
-      dcf: TA.donchianForecast(b, Math.max(2, +I.dcf.len), Math.max(1, Math.round(+I.dcf.fc))),
-      fib: null, // Fibonacci is now a drawing tool (Auto Fib / Fib retracement in the drawing toolbar)
-      ast: I.ast.on ? TA.adaptiveSupertrend(b, +I.ast.len, +I.ast.mult, Math.max(20, Math.round(+I.ast.train))) : null,
-      sniper: TA.sniper(b, Math.max(2, +I.sniper.trend), Math.max(2, +I.sniper.fast), Math.max(2, +I.sniper.rsi), Math.max(1, +I.sniper.cool)),
-      adx: TA.adx(b, +I.adx.len), cci: TA.cci(b, +I.cci.len), obv: TA.obv(b), mfi: TA.mfi(b, +I.mfi.len), willr: TA.willr(b, +I.willr.len),
-    };
-    calc.ddiv = TA.deltaDivergence(b, calc.cvd, Math.max(2, Math.round(+I.ddiv.left)), Math.max(1, Math.round(+I.ddiv.right)));
-    const smc = SMC.compute(b, Math.max(2, +this.st.swingLen), calc.atr);
-    const sig = SIGNALS.compute(b, calc, smc, I, this.st.sig, TF_MS[tf]);
-    return { calc, smc, sig };
-  }
+  analyse(b, tf) { return SIGNALS.analyse(b, TF_MS[tf], this.st.ind, this.st.sig, this.st.swingLen); }
 
   /* ---------- multi-timeframe backtest: same indicators + settings on every timeframe ---------- */
   async testAllTimeframes() {
@@ -302,9 +280,12 @@ class App {
     if (key === this.lastAlertKey) return;
     this.lastAlertKey = key;
     if (!e || e.i !== this.sig.i) return; // only a signal on the newest closed candle is "new"
-    const msg = `${e.dir > 0 ? 'BUY' : 'SELL'} signal · ${this.symbolLabel()} ${this.st.tf} @ ${fmtNum(e.price, this.priceDec)}`;
+    const msg = `${e.dir > 0 ? 'BUY' : 'SELL'} signal · ${this.symbolLabel()} ${this.st.tf} @ ${fmtNum(e.entry != null ? e.entry : e.price, this.priceDec)}`;
     const bo = this.x.blackout();
+    if (!bo) this.x.openPaper(e);
     if (bo) { this.toast(msg + ` — paused: high-impact news (${bo.e.title}) within ${this.st.sig.newsMin} min.`); return; }
+    const gd = this.x.guardHit();
+    if (gd) { this.toast(msg + ` — alerts paused: ${gd}.`); return; }
     this.toast(msg);
     if (this.st.sig.alert) this.x.telegram(msg + (e.sl ? ` · stop ${fmtNum(e.sl, this.priceDec)} · target ${fmtNum(e.tp, this.priceDec)}` : ''));
     if (!this.st.sig.alert) return;
@@ -497,6 +478,7 @@ class App {
         <label>Send signals &amp; price alerts<select data-k="tg.on">${opt({ false: 'Off', true: 'On' }, String(!!st.tg.on))}</select></label>
         <label>&nbsp;<button class="btn" type="button" data-tgtest>Send a test message</button></label>
       </div>
+      <p class="hint"><b>Alerts while this site is closed:</b> the repo's GitHub Action checks gold on 4H and 1D every 15 minutes and sends new signals to the same Telegram chat. Add the secrets <code>TELEGRAM_BOT_TOKEN</code> and <code>TELEGRAM_CHAT_ID</code> in the repo's Settings → Secrets and variables → Actions. To make it use your current settings: <button class="btn" type="button" data-srvcfg>Download settings for phone alerts</button> and upload the file to the repo.</p>
       <p class="hint">The token and chat ID are kept only in this browser — never in the GitHub repo. Anyone with your token can post as your bot, so don't share it. Signal messages need "Sound + notification on a new signal" switched on in the Signal tab.</p>
       <p class="hint">Settings are saved in this browser (localStorage). To change the logo, replace <code>assets/logo.svg</code>.</p>
       <div class="modal-foot"><button class="ghost" data-resetall>Reset everything</button><button data-close>Done</button></div>`;
@@ -512,6 +494,7 @@ class App {
       if (k === 'bigPct' && this.provider) this.provider.series.setBigPct(v / 100);
       this.lastCalcVersion = -1; this.dirty = true;
     });
+    $('#modal [data-srvcfg]').onclick = () => this.x.downloadServerConfig();
     $('#modal [data-tgtest]').onclick = async () => {
       const r = await this.x.telegram('Test message — Telegram alerts are working ✅', true);
       this.toast(r.skipped ? 'Enter the bot token and chat ID first.' : r.ok ? (r.unverified ? 'Sent — check Telegram (the browser could not confirm delivery).' : 'Test message sent to Telegram.') : 'Telegram error: ' + (r.error || 'unknown'));
@@ -553,10 +536,12 @@ class App {
           <option value="htf" ${s.trend === 'htf' ? 'selected' : ''}>Higher timeframe</option>
           <option value="ema200" ${s.trend === 'ema200' ? 'selected' : ''}>EMA 200</option>
           <option value="off" ${s.trend === 'off' ? 'selected' : ''}>Off</option></select></label>
+        <label title="How a trade is closed. The table under the results compares all four on the same signals.">Exit style<select data-s="exit">${Object.entries(SIGNALS.EXITS).map(([k, v]) => `<option value="${k}" ${s.exit === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <label title="Pause new-signal alerts this many minutes before and after a high-impact release for your symbol. 0 = off.">News blackout (± min, 0 = off)<input type="number" min="0" max="120" step="5" data-s="newsMin" value="${s.newsMin}"></label>
         <label title="Spread + commission for one full trade (open and close), as % of price. Gold at 3,600: 0.01% ≈ $0.36.">Spread + fees per trade (% of price)<input type="number" min="0" max="1" step="0.005" data-s="cost" value="${s.cost}"></label>
       </div>
       <button class="sig-btn ghost" id="sigMtf">Test these settings on all timeframes</button>
+      <button class="sig-btn ghost" id="sigMkts">Test on gold, silver &amp; BTC</button>
       <label class="check"><input type="checkbox" data-s="show" ${s.show ? 'checked' : ''}><span>Show BUY / SELL marks on the chart</span></label>
       <label class="check"><input type="checkbox" data-s="alert" ${s.alert ? 'checked' : ''}><span>Sound + notification on a new signal</span></label>
       <p class="disclaimer">Signals are rule-based votes of the indicators you switched on, shown for education. They are not financial advice and past results on the loaded history do not predict future results.</p>`;
@@ -570,6 +555,7 @@ class App {
       this.save(); this.lastCalcVersion = -1; this.dirty = true;
     });
     $('#sigMtf').onclick = () => this.testAllTimeframes();
+    $('#sigMkts').onclick = () => this.x.testMarkets();
     const xb = document.createElement('div'); $('#sigForm').insertBefore(xb, $('#sigForm .disclaimer')); this.x.buildForm(xb);
     $('#sigDraw').onclick = () => {
       const p = this.sig && this.sig.plan;
@@ -653,7 +639,7 @@ class App {
         <p class="muted small">If only one period is positive, the edge is probably luck or a market phase, not a rule that works.</p>` : '';
     const span = (() => { const b = this.provider.series.bars; if (b.length < 2) return ''; const h = (b[b.length - 1].t - b[0].t) / 36e5; return h < 48 ? h.toFixed(0) + ' hours' : (h / 24).toFixed(1) + ' days'; })();
     el.innerHTML = `
-      ${this.x.blackoutHtml()}
+      ${this.x.blackoutHtml()}${this.x.guardHtml()}
       ${this.renderConsensus()}
       <div class="sig-badge" style="--c:${col(g.dir)}">${label}</div>
       <div class="kv"><span>Strength</span><b style="color:${col(g.dir)}">${isFinite(g.score) ? (g.score >= 0 ? '+' : '−') + pct + '%' : '—'}</b> <i class="muted">(needs ±${Math.round(g.th * 100)}%)</i></div>
@@ -664,7 +650,7 @@ class App {
       <div class="kv"><span>Forming candle</span><span style="color:${col(g.formingDir)}">${g.formingDir > 0 ? 'leaning BUY' : g.formingDir < 0 ? 'leaning SELL' : 'no signal yet'}</span></div>
       ${lastHtml}
       ${p ? `<h4>Suggested levels (ATR-based)</h4>
-        <div class="kv"><span>Entry</span>${fmtNum(p.entry, dec)}</div>
+        <div class="kv"><span>Entry</span>${fmtNum(p.entry, dec)} <i class="muted">(${p.since != null ? 'filled at the open after the signal' : 'open of the current candle'})</i></div>
         <div class="kv"><span>Stop-loss</span><b style="color:${dn}">${fmtNum(p.sl, dec)}</b> <i class="muted">(${this.st.sig.sl} × ATR = ${fmtNum(Math.abs(p.entry - p.sl), dec)})</i></div>
         <div class="kv"><span>Take-profit</span><b style="color:${up}">${fmtNum(p.tp, dec)}</b> <i class="muted">(${this.st.sig.tp} × ATR)</i></div>
         <div class="kv"><span>Risk : reward</span>1 : ${p.rr.toFixed(2)}</div>` : ''}
@@ -677,17 +663,19 @@ class App {
       <h4>How these signals did on loaded history</h4>
       ${st.total ? `
         <div class="kv"><span>Signals</span>${st.total} <i class="muted">(${st.closed} finished, ${st.open} still open)</i></div>
-        <div class="kv"><span>Win rate</span><b style="color:${st.winRate >= st.breakEven ? up : dn}">${isFinite(st.winRate) ? st.winRate.toFixed(0) + '%' : '—'}</b> <i class="muted">(break-even ${st.breakEven.toFixed(0)}% incl. costs)</i></div>
+        <div class="kv"><span>Win rate</span><b style="color:${(isFinite(st.breakEven) ? st.winRate >= st.breakEven : st.netR >= 0) ? up : dn}">${isFinite(st.winRate) ? st.winRate.toFixed(0) + '%' : '—'}</b> <i class="muted">${isFinite(st.breakEven) ? `(break-even ${st.breakEven.toFixed(0)}% incl. costs)` : `(${SIGNALS.EXITS[st.mode]})`}</i></div>
         <div class="kv"><span>Result</span><b style="color:${st.netR >= 0 ? up : dn}">${st.netR >= 0 ? '+' : ''}${st.netR.toFixed(1)}R</b> <i class="muted">(${st.wins} wins · ${st.losses} losses, avg ${isFinite(st.avgR) ? st.avgR.toFixed(2) : '—'}R)</i></div>
         <div class="kv"><span>Costs</span>${F.costPct}% per trade ≈ ${isFinite(st.avgCostR) ? st.avgCostR.toFixed(2) : '—'}R each</div>
         <div class="kv"><span>Profit factor</span>${isFinite(st.pf) ? st.pf.toFixed(2) : '—'} <i class="muted">(above 1 = made money)</i></div>
         <div class="kv"><span>Worst drawdown</span>${st.maxDD.toFixed(1)}R <i class="muted">· longest losing run ${st.maxStreak}</i></div>
         <canvas class="eq" id="eqCurve"></canvas>
+        ${this.x.exitsHtml(st)}
+        ${this.x.streakHtml(g.events)}
         ${split}
-        <p class="muted small">Tested on the ${this.provider.series.bars.length} candles loaded (about ${span}), with the stop, target, filters and costs above. Still a small sample — use the all-timeframe test below for a wider check.</p>
-        <div class="sig-hist">${g.events.slice(-8).reverse().map(x => `<div class="kv"><span>${fmtT(x.t)}</span><b style="color:${col(x.dir)}">${x.dir > 0 ? 'BUY' : 'SELL'}</b> ${fmtNum(x.price, dec)} <i class="${x.result === 'win' ? 'up' : x.result === 'loss' ? 'dn' : 'muted'}">${x.result}</i>${this.x.nearNews(x.t) ? ' <i class="newstag" title="Within the news blackout window of a high-impact release">news</i>' : ''}</div>`).join('')}</div>`
+        <p class="muted small">Tested on the ${this.provider.series.bars.length} candles loaded (about ${span}), entering at the next candle's open, with the stop, target, exit style, filters and costs above. Still a small sample — use the all-timeframe test below for a wider check.</p>
+        <div class="sig-hist">${g.events.slice(-8).reverse().map(x => `<div class="kv"><span>${fmtT(x.t)}</span><b style="color:${col(x.dir)}">${x.dir > 0 ? 'BUY' : 'SELL'}</b> ${fmtNum(x.price, dec)} <i class="${x.result === 'win' ? 'up' : x.result === 'loss' ? 'dn' : 'muted'}">${x.exitType || x.result}${isFinite(x.R) ? ` ${x.R >= 0 ? '+' : ''}${x.R.toFixed(2)}R` : ''}</i>${this.x.nearNews(x.t) ? ' <i class="newstag" title="Within the news blackout window of a high-impact release">news</i>' : ''}</div>`).join('')}</div>`
         : '<p class="muted">No signals on the loaded history with these settings. Try lowering "Agreement needed" or "Min. ADX".</p>'}
-      ${this.renderMtf()}`;
+      ${this.renderMtf()}${this.x.marketsHtml()}`;
     this.x.drawEquity(el.querySelector('#eqCurve'), g.events, st.cutT);
     el.querySelectorAll('[data-goto]').forEach(b => { b.onclick = () => { const t = document.querySelector(`#sideTabs [data-tab="${b.dataset.goto}"]`); if (t) t.click(); }; });
   }
@@ -695,7 +683,7 @@ class App {
     const m = this.mtf; if (!m) return '';
     if (m.key !== this.mtfKey()) return '<p class="muted small">Settings changed since the all-timeframe test — run it again.</p>';
     const up = this.colors.upText, dn = this.colors.downText;
-    const rows = m.rows.map(r => r.err ? `<tr><td>${r.tf}</td><td colspan="4" class="muted">${esc(r.err)}</td></tr>` : `<tr><td>${r.tf.toUpperCase()}</td><td>${r.st.closed}</td><td>${isFinite(r.st.winRate) ? r.st.winRate.toFixed(0) + '%' : '—'}</td><td>${r.st.breakEven.toFixed(0)}%</td><td style="color:${r.st.netR >= 0 ? up : dn};font-weight:700">${r.st.closed ? (r.st.netR >= 0 ? '+' : '') + r.st.netR.toFixed(1) + 'R' : '—'}</td></tr>`).join('');
+    const rows = m.rows.map(r => r.err ? `<tr><td>${r.tf}</td><td colspan="4" class="muted">${esc(r.err)}</td></tr>` : `<tr><td>${r.tf.toUpperCase()}</td><td>${r.st.closed}</td><td>${isFinite(r.st.winRate) ? r.st.winRate.toFixed(0) + '%' : '—'}</td><td>${isFinite(r.st.breakEven) ? r.st.breakEven.toFixed(0) + '%' : '—'}</td><td style="color:${r.st.netR >= 0 ? up : dn};font-weight:700">${r.st.closed ? (r.st.netR >= 0 ? '+' : '') + r.st.netR.toFixed(1) + 'R' : '—'}</td></tr>`).join('');
     return `<h4>All timeframes (1500 candles each)</h4>
       <table class="mtf"><thead><tr><th>TF</th><th>Trades</th><th>Win</th><th>Need</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table>
       ${m.busy ? '<p class="muted small">Testing…</p>' : '<p class="muted small">Same indicators, filters, stop / target and costs on each timeframe. "Need" = break-even win rate.</p>'}`;
