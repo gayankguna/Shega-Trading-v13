@@ -772,6 +772,8 @@ class Chart {
     for (const e of g.events) {
       if (e.i < i0 || e.i > i1 || !bars[e.i]) continue;
       const x = this.xOf(e.i), buy = e.dir > 0, col = buy ? up : dn;
+      // only the signal that is still active is drawn at full strength; finished / expired ones are faded
+      ctx.globalAlpha = e === g.activeEvent ? 1 : 0.38;
       const y = buy ? this.py(bars[e.i].l) + 14 : this.py(bars[e.i].h) - 14, s = buy ? 1 : -1;
       ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x, y - 7 * s); ctx.lineTo(x - 6, y + 2 * s); ctx.lineTo(x + 6, y + 2 * s); ctx.closePath(); ctx.fill();
       const ty = y + 12 * s, w = buy ? 28 : 30;
@@ -783,6 +785,7 @@ class Chart {
         ctx.beginPath(); ctx.moveTo(x, this.py(e.price)); ctx.lineTo(ex, ey); ctx.stroke(); ctx.setLineDash([]);
       }
     }
+    ctx.globalAlpha = 1;
     ctx.restore();
   }
   /* 🎯 Sniper arrows + their stop / target ticks */

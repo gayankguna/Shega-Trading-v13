@@ -202,6 +202,10 @@ class MT5Provider {
     } catch (e) { /* poll() reports outages */ }
   }
   stop() { this.stopped = true; this.timers.forEach(clearInterval); }
+  async historyBars(tf, total) {
+    const kl = await this.get(`/rates?symbol=${encodeURIComponent(this.symbol)}&tf=${tf}&count=${total}`);
+    return kl.map(k => { const v = k[6] > 0 ? k[6] : k[5]; return { t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v, buy: v / 2, sell: v / 2, n: 1, fp: null }; });
+  }
 }
 MT5Provider.symbols = port => fetch(`http://127.0.0.1:${port || 8777}/symbols`, { cache: 'no-store' }).then(r => r.json());
 
@@ -216,6 +220,7 @@ const BINANCE_FUTURES = new Set(['XAUUSDT', 'XAGUSDT']);
 const BINANCE_REST = ['https://data-api.binance.vision', 'https://api.binance.com'];
 const BINANCE_WS = ['wss://data-stream.binance.vision/ws/', 'wss://stream.binance.com:9443/ws/'];
 const FUTURES_REST = ['https://fapi.binance.com'];
+const BINANCE_HISTORY = 3000; // candles loaded on start (the Series keeps at most 3000)
 const FUTURES_WS = ['wss://fstream.binance.com/market/ws/'];
 
 // Free spot metal prices (CORS-enabled) used to remove the perpetual contract's premium
@@ -249,6 +254,25 @@ class BinanceProvider {
     throw lastErr;
   }
   px(p) { return Math.round((+p + this.offset) * 1e6) / 1e6; }
+  // Up to `total` candles, newest last: Binance returns at most 1000 per request, so page backwards in time.
+  async klines(tf, total) {
+    let out = [], end = null;
+    while (out.length < total) {
+      const lim = Math.min(1000, total - out.length);
+      const page = await this.getJSON(`/api/v3/klines?symbol=${this.symbol}&interval=${tf}&limit=${lim}${end != null ? '&endTime=' + end : ''}`);
+      if (!Array.isArray(page) || !page.length) break;
+      out = page.concat(out); end = page[0][0] - 1;
+      if (page.length < lim || this.stopped) break;
+    }
+    return out;
+  }
+  // plain bars (no footprint) for the multi-timeframe backtest
+  async historyBars(tf, total) {
+    return (await this.klines(tf, total)).map(k => {
+      const v = +k[5], buy = +k[9];
+      return { t: k[0], o: this.px(k[1]), h: this.px(k[2]), l: this.px(k[3]), c: this.px(k[4]), v, buy, sell: v - buy, n: +k[8] || 1, fp: null };
+    });
+  }
   // Measure (spot − contract) at the same moment; prices are shifted by this for the whole session
   async measureSpotOffset() {
     try {
@@ -263,7 +287,8 @@ class BinanceProvider {
   }
   statusText() {
     let t = this.futures ? 'Live · Binance Futures' : 'Live · Binance';
-    if (this.align) t += this.spotOffset == null ? ' · not spot-aligned' : ` · spot ${this.spotOffset >= 0 ? '+' : '−'}${Math.abs(this.spotOffset).toFixed(2)}`;
+    if (SPOT_REF[this.symbol]) t += !this.align ? ' · raw contract price (not spot)'
+      : this.spotOffset == null ? ' · not spot-aligned' : ` · spot-aligned (${this.spotOffset >= 0 ? '+' : '−'}${Math.abs(this.spotOffset).toFixed(2)})`;
     if (this.manualOffset) t += ` · adj ${this.manualOffset >= 0 ? '+' : '−'}${Math.abs(this.manualOffset)}`;
     return t;
   }
@@ -271,7 +296,7 @@ class BinanceProvider {
     this.onStatus('connecting', 'Loading ' + this.symbol + '…');
     if (this.align) this.spotOffset = await this.measureSpotOffset();
     this.offset = (this.spotOffset || 0) + this.manualOffset;
-    const kl = await this.getJSON(`/api/v3/klines?symbol=${this.symbol}&interval=${this.tf}&limit=1000`);
+    const kl = await this.klines(this.tf, BINANCE_HISTORY);
     if (this.stopped) return;
     if (!Array.isArray(kl) || !kl.length) throw new Error('No data for ' + this.symbol);
     const lastClose = +kl[kl.length - 1][4];

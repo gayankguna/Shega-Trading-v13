@@ -6,7 +6,7 @@ const STORE_KEY = 'pulse.settings.v1';
 const DEFAULTS = {
   source: 'binance', symbol: 'XAUUSDT', demoSymbol: 'GC', tf: '1m', mode: 'candles',
   alignSpot: true, metalOffset: 0, mt5Symbol: 'XAUUSD', mt5Port: 8777,
-  sig: { th: 60, minVotes: 3, sl: 1.5, tp: 3, show: true, alert: false },
+  sig: { th: 60, minVotes: 3, sl: 1.5, tp: 3, show: true, alert: false, minAdx: 20, trend: 'htf', cost: 0.01 },
   view: { shift: true, shiftPct: 12, autoScroll: true },
   ai: { key: '', model: 'claude-opus-5-5' },
   theme: 'dark', palette: 'gr', imbRatio: 3, bigPct: 99, swingLen: 5, tz: 'local', brand: 'Pulse Terminal',
@@ -85,6 +85,16 @@ const QUICK = [
   { id: 'imbalance', label: 'Imbalance' }, { id: 'bigtrades', label: 'Big trades' },
   { id: 'smc', label: 'SMC', group: ['smcStructure', 'smcOB', 'smcFVG'] },
 ];
+
+// One click switches a whole group of indicators (lengths and other settings are kept).
+// Note: the Signal tab only uses the indicators that are ON, so a preset also changes the signal.
+const PRESETS = {
+  clean: { name: 'Clean — price + averages', on: ['ema1', 'ema2', 'vwap', 'volume', 'pred', 'news'] },
+  scalp: { name: 'Scalp — 1m / 5m entries', on: ['ema1', 'ema2', 'vwap', 'sniper', 'ddiv', 'volume', 'delta', 'profile', 'imbalance', 'pred', 'news'] },
+  trend: { name: 'Trend — swing direction', on: ['ema1', 'ema2', 'sma2', 'supertrend', 'adx', 'macd', 'smcStructure', 'pred', 'news'] },
+  flow: { name: 'Order flow', on: ['vwap', 'volume', 'delta', 'cvd', 'profile', 'bigtrades', 'imbalance', 'ddiv', 'news'] },
+  full: { name: 'Everything (original default)', on: null },
+};
 
 const PALETTES = {
   gr: { name: 'Green / Red', up: '#22c55e', down: '#ef4444' },
@@ -171,6 +181,7 @@ class App {
   get priceDec() { return this.provider ? this.provider.priceDec : 2; }
   setStatus(kind, text) {
     const el = $('#status'); el.className = 'status ' + kind; el.querySelector('span').textContent = text;
+    try { el.title = this.priceSourceNote(); } catch (e) { /* provider not ready */ }
   }
   startProvider() {
     if (this.provider) this.provider.stop();
@@ -221,9 +232,16 @@ class App {
     const s = this.provider && this.provider.series; if (!s || !s.bars.length) return;
     const b = s.bars.filter(x => isFinite(x.o));
     if (b.length !== s.bars.length) return; // a bar is mid-construction
+    const r = this.analyse(b, this.st.tf);
+    this.calc = r.calc; this.smc = r.smc; this.sig = r.sig;
+    this._consAt = 0;
+    this.checkAlert();
+  }
+  // All indicators + SMC + signals for a list of bars (also used by the multi-timeframe backtest)
+  analyse(b, tf) {
     const I = this.st.ind, c = b.map(x => x.c);
     const vol = b.map(x => x.v);
-    this.calc = {
+    const calc = {
       ema1: TA.ema(c, +I.ema1.len), ema2: TA.ema(c, +I.ema2.len), sma1: TA.sma(c, +I.sma1.len), sma2: TA.sma(c, +I.sma2.len),
       ema50: TA.ema(c, 50), ema200: TA.ema(c, 200),
       bb: TA.bollinger(b, +I.bb.len, +I.bb.mult), keltner: TA.keltner(b, +I.keltner.len, +I.keltner.mult),
@@ -240,11 +258,30 @@ class App {
       sniper: TA.sniper(b, Math.max(2, +I.sniper.trend), Math.max(2, +I.sniper.fast), Math.max(2, +I.sniper.rsi), Math.max(1, +I.sniper.cool)),
       adx: TA.adx(b, +I.adx.len), cci: TA.cci(b, +I.cci.len), obv: TA.obv(b), mfi: TA.mfi(b, +I.mfi.len), willr: TA.willr(b, +I.willr.len),
     };
-    this.calc.ddiv = TA.deltaDivergence(b, this.calc.cvd, Math.max(2, Math.round(+I.ddiv.left)), Math.max(1, Math.round(+I.ddiv.right)));
-    this.smc = SMC.compute(b, Math.max(2, +this.st.swingLen), this.calc.atr);
-    this.sig = SIGNALS.compute(b, this.calc, this.smc, I, this.st.sig);
-    this.checkAlert();
+    calc.ddiv = TA.deltaDivergence(b, calc.cvd, Math.max(2, Math.round(+I.ddiv.left)), Math.max(1, Math.round(+I.ddiv.right)));
+    const smc = SMC.compute(b, Math.max(2, +this.st.swingLen), calc.atr);
+    const sig = SIGNALS.compute(b, calc, smc, I, this.st.sig, TF_MS[tf]);
+    return { calc, smc, sig };
   }
+
+  /* ---------- multi-timeframe backtest: same indicators + settings on every timeframe ---------- */
+  async testAllTimeframes() {
+    const p = this.provider;
+    if (!p || typeof p.historyBars !== 'function') { this.toast('The all-timeframe test needs live data (Binance or MT5), not the demo market.'); return; }
+    const key = this.mtfKey();
+    this.mtf = { key, busy: true, rows: [] }; this._forceSide = true; this.renderSide();
+    for (const tf of ['1m', '5m', '15m', '1h', '4h', '1d']) {
+      try {
+        const b = await p.historyBars(tf, 1500);
+        if (this.mtfKey() !== key) return; // symbol or settings changed meanwhile
+        const st = this.analyse(b, tf).sig.stats;
+        this.mtf.rows.push({ tf, bars: b.length, from: b[0] && b[0].t, st });
+      } catch (e) { this.mtf.rows.push({ tf, err: String(e.message || e).slice(0, 60) }); }
+      this._forceSide = true; this.renderSide();
+    }
+    this.mtf.busy = false; this._forceSide = true; this.renderSide();
+  }
+  mtfKey() { return JSON.stringify([this.st.source, this.st.symbol, this.st.mt5Symbol, this.st.sig, this.st.ind]); }
 
   /* ---------- signal alerts ---------- */
   checkAlert() {
@@ -310,6 +347,9 @@ class App {
       if (this.st.mode === 'footprint' && this.st.source === 'binance' && this.st.tf !== '1m')
         this.toast('Footprint needs tick data: on Binance only the most recent bars have it — 1m works best.');
     };
+    const pre = $('#preset');
+    pre.innerHTML = '<option value="">Preset…</option>' + Object.entries(PRESETS).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join('');
+    pre.onchange = () => { const k = pre.value; pre.value = ''; if (k) this.applyPreset(k); };
     const chips = $('#chips');
     chips.innerHTML = QUICK.map(q => `<button data-id="${q.id}">${q.label}</button>`).join('');
     chips.onclick = e => {
@@ -342,6 +382,12 @@ class App {
     $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('[data-close]')) this.closeModal(); });
     window.addEventListener('keydown', e => { if (e.key === 'Escape') this.closeModal(); });
     this.syncToolbar();
+  }
+  applyPreset(k) {
+    const p = PRESETS[k]; if (!p) return;
+    for (const id of Object.keys(this.st.ind)) this.st.ind[id].on = p.on ? p.on.includes(id) : DEFAULTS.ind[id].on;
+    this.save(); this.syncToolbar(); this.lastCalcVersion = -1; this.dirty = true;
+    this.toast(`Preset: ${p.name}. The Signal tab now votes with these indicators.`);
   }
   refreshMt5Symbols() { // fill the symbol list from the MT5 Market Watch
     MT5Provider.symbols(this.st.mt5Port).then(list => {
@@ -474,7 +520,14 @@ class App {
         <label>Min. indicators voting<input type="number" min="1" max="20" step="1" data-s="minVotes" value="${s.minVotes}"></label>
         <label>Stop-loss (× ATR)<input type="number" min="0.2" max="10" step="0.1" data-s="sl" value="${s.sl}"></label>
         <label>Take-profit (× ATR)<input type="number" min="0.2" max="20" step="0.1" data-s="tp" value="${s.tp}"></label>
+        <label title="Skip signals while ADX is below this (the market is ranging). 0 = off.">Min. ADX — skip ranging (0 = off)<input type="number" min="0" max="60" step="1" data-s="minAdx" value="${s.minAdx}"></label>
+        <label title="Only BUY when the trend is up, only SELL when it is down.">Trend filter<select data-s="trend">
+          <option value="htf" ${s.trend === 'htf' ? 'selected' : ''}>Higher timeframe</option>
+          <option value="ema200" ${s.trend === 'ema200' ? 'selected' : ''}>EMA 200</option>
+          <option value="off" ${s.trend === 'off' ? 'selected' : ''}>Off</option></select></label>
+        <label title="Spread + commission for one full trade (open and close), as % of price. Gold at 3,600: 0.01% ≈ $0.36.">Spread + fees per trade (% of price)<input type="number" min="0" max="1" step="0.005" data-s="cost" value="${s.cost}"></label>
       </div>
+      <button class="sig-btn ghost" id="sigMtf">Test these settings on all timeframes</button>
       <label class="check"><input type="checkbox" data-s="show" ${s.show ? 'checked' : ''}><span>Show BUY / SELL marks on the chart</span></label>
       <label class="check"><input type="checkbox" data-s="alert" ${s.alert ? 'checked' : ''}><span>Sound + notification on a new signal</span></label>
       <p class="disclaimer">Signals are rule-based votes of the indicators you switched on, shown for education. They are not financial advice and past results on the loaded history do not predict future results.</p>`;
@@ -483,9 +536,11 @@ class App {
       if (el.type === 'checkbox') {
         s[k] = el.checked;
         if (k === 'alert' && el.checked && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-      } else { const v = parseFloat(el.value); if (!(v > 0)) return; s[k] = v; }
+      } else if (el.tagName === 'SELECT') s[k] = el.value;
+      else { const v = parseFloat(el.value); if (!(v >= 0) || (v === 0 && !['minAdx', 'cost'].includes(k))) return; s[k] = v; }
       this.save(); this.lastCalcVersion = -1; this.dirty = true;
     });
+    $('#sigMtf').onclick = () => this.testAllTimeframes();
     $('#sigDraw').onclick = () => {
       const p = this.sig && this.sig.plan;
       if (!p) { this.toast('No active BUY or SELL signal right now — nothing to draw.'); return; }
@@ -495,43 +550,120 @@ class App {
       this.dirty = true;
     };
   }
+  /* ---------- one combined view of the four panels (cached ~2 s) ---------- */
+  consensus() {
+    const now = performance.now();
+    if (this._cons && now - (this._consAt || 0) < 2000) return this._cons;
+    const g = this.sig, parts = [];
+    const lbl = (d, b, s, n) => d > 0 ? b : d < 0 ? s : n;
+    if (g) parts.push({ name: 'Technical signal', tab: 'signal', dir: g.dir, txt: lbl(g.dir, 'BUY', 'SELL', 'WAIT'), weight: 2 });
+    let rp = null; try { rp = this.ai && this.ai.report(); } catch (e) { rp = null; }
+    if (rp) parts.push({ name: 'AI chart read', tab: 'ai', dir: rp.bias, txt: lbl(rp.bias, 'Bullish', 'Bearish', 'Neutral') + (rp.bias ? ` (${rp.conf >= 0.5 ? 'high' : rp.conf >= 0.33 ? 'medium' : 'low'} confidence)` : ''), weight: 1 });
+    const ib = this.insightsBias();
+    if (ib) parts.push({ name: 'Market overview', tab: 'insights', dir: ib.dir, txt: ib.label + ` (${ib.bull} bull · ${ib.bear} bear)`, weight: 1 });
+    let ns = null; try { ns = this.news && this.news.raw ? this.news.summary() : null; } catch (e) { ns = null; }
+    if (ns) { const d = ns.lean > 0.4 ? 1 : ns.lean < -0.4 ? -1 : 0; parts.push({ name: 'News / calendar', tab: 'news', dir: d, txt: lbl(d, 'Slightly bullish', 'Slightly bearish', 'Neutral') + ` · risk ${ns.risk.toLowerCase()}`, weight: 1, risk: ns.risk }); }
+    const others = parts.filter(x => x.tab !== 'signal'), bull = others.filter(x => x.dir > 0).length, bear = others.filter(x => x.dir < 0).length;
+    const tech = g ? g.dir : 0, newsHot = ns && (ns.risk === 'EXTREME' || ns.risk === 'HIGH');
+    let verdict, dir = 0, note;
+    if (tech) {
+      const against = others.filter(x => x.dir === -tech).length, withIt = others.filter(x => x.dir === tech).length;
+      dir = tech;
+      if (!against && withIt >= 2) { verdict = (tech > 0 ? 'BUY' : 'SELL') + ' · confirmed'; note = 'The signal and the other views point the same way.'; }
+      else if (against) { verdict = (tech > 0 ? 'BUY' : 'SELL') + ' · conflicting'; note = `${against} of the other views disagree — the picture is mixed, so treat this signal with extra caution.`; }
+      else { verdict = (tech > 0 ? 'BUY' : 'SELL') + ' · weak support'; note = 'Only the signal points this way; the other views are neutral.'; }
+    } else {
+      const lean = bull >= 2 && !bear ? 1 : bear >= 2 && !bull ? -1 : 0;
+      verdict = 'WAIT' + (lean ? (lean > 0 ? ' · leaning bullish' : ' · leaning bearish') : '');
+      note = lean ? 'No signal yet. The other views lean one way — wait for the Signal tab to confirm.' : 'No signal, and the views don\'t agree. No trade.';
+    }
+    if (newsHot) note += ` News risk is ${ns.risk.toLowerCase()}: expect spikes around releases.`;
+    this._cons = { parts, verdict, dir, note }; this._consAt = now;
+    return this._cons;
+  }
+  renderConsensus() {
+    const k = this.consensus(), up = this.colors.upText, dn = this.colors.downText, col = d => d > 0 ? up : d < 0 ? dn : 'var(--muted)';
+    return `<div class="cons" style="--c:${col(k.dir)}">
+      <div class="cons-head"><span class="muted small">Overall view</span><b>${esc(k.verdict)}</b></div>
+      ${k.parts.map(x => `<button class="cons-row" data-goto="${x.tab}" title="Open the ${x.tab} tab"><span>${x.name}</span><b style="color:${col(x.dir)}">${x.dir > 0 ? '▲' : x.dir < 0 ? '▼' : '•'} ${esc(x.txt)}</b></button>`).join('')}
+      <p class="small muted">${esc(k.note)}</p></div>`;
+  }
+  statsLine(st) {
+    const up = this.colors.upText, dn = this.colors.downText;
+    if (!st.closed) return '<i class="muted">no finished signals</i>';
+    return `<b style="color:${st.netR >= 0 ? up : dn}">${st.netR >= 0 ? '+' : ''}${st.netR.toFixed(1)}R</b> <i class="muted">${st.closed} trades · ${st.winRate.toFixed(0)}% win</i>`;
+  }
   renderSignal() {
     const el = $('#sigLive'), g = this.sig, dec = this.priceDec;
     if (!g) { el.innerHTML = '<p class="muted pad">Loading…</p>'; return; }
     const up = this.colors.upText, dn = this.colors.downText, col = d => d > 0 ? up : d < 0 ? dn : 'var(--muted)';
     if (!g.voters) {
-      el.innerHTML = `<div class="sig-badge" style="--c:var(--muted)">NO INDICATORS</div><p class="muted">Switch on some indicators (toolbar buttons or <b>ƒx Indicators</b>). Volume, Profile, Big trades and Imbalance don't vote because they don't point a direction.</p>`;
+      el.innerHTML = `<div class="sig-badge" style="--c:var(--muted)">NO INDICATORS</div><p class="muted">Switch on some indicators (toolbar buttons, a <b>Preset</b>, or <b>ƒx Indicators</b>). Volume, Profile, Big trades and Imbalance don't vote because they don't point a direction.</p>`;
       return;
     }
     const label = g.dir > 0 ? 'BUY' : g.dir < 0 ? 'SELL' : 'WAIT';
     const pct = isFinite(g.score) ? Math.round(Math.abs(g.score) * 100) : 0;
     const agree = g.votes.filter(v => v.v === g.dir && g.dir).length, voted = g.votes.filter(v => v.v != null).length;
-    const p = g.plan, st = g.stats, e = g.lastEvent;
+    const p = g.plan, st = g.stats, e = g.lastEvent, F = g.filters;
     const ago = e ? g.i - e.i : null;
     const fmtT = t => { const q = this.chart.dateParts(t); return `${q.D} ${MONTHS[q.M]} ${pad2(q.h)}:${pad2(q.m)}`; };
+    // the newest signal: active, finished (stop / target hit) or expired (votes no longer agree)
+    let lastHtml = '';
+    if (e) {
+      const state = g.activeEvent === e ? ['active', 'var(--text)']
+        : e.result === 'win' ? ['finished — hit target', up] : e.result === 'loss' ? ['finished — hit stop', dn]
+        : ['expired — votes no longer agree', 'var(--muted)'];
+      lastHtml = `<div class="kv ${g.activeEvent === e ? '' : 'faded'}"><span>${g.activeEvent === e ? 'Signal started' : 'Last signal'}</span><b style="color:${col(e.dir)}">${e.dir > 0 ? 'BUY' : 'SELL'}</b> @ ${fmtNum(e.price, dec)} <i class="muted">(${ago === 0 ? 'this candle' : ago + ' candles ago'})</i> <i style="color:${state[1]}">${state[0]}</i></div>`;
+    }
+    const trendTxt = F.trend === 'off' ? 'off' : `${F.trend === 'htf' ? (F.htfLabel || 'higher TF') : 'EMA 200'} ${F.trendDir > 0 ? '▲ up' : F.trendDir < 0 ? '▼ down' : '— not enough data'}`;
+    const split = st.early && st.late ? `
+        <div class="kv"><span>Earlier 70%</span>${this.statsLine(st.early)}</div>
+        <div class="kv"><span>Latest 30%</span>${this.statsLine(st.late)}</div>
+        <p class="muted small">If only one period is positive, the edge is probably luck or a market phase, not a rule that works.</p>` : '';
+    const span = (() => { const b = this.provider.series.bars; if (b.length < 2) return ''; const h = (b[b.length - 1].t - b[0].t) / 36e5; return h < 48 ? h.toFixed(0) + ' hours' : (h / 24).toFixed(1) + ' days'; })();
     el.innerHTML = `
+      ${this.renderConsensus()}
       <div class="sig-badge" style="--c:${col(g.dir)}">${label}</div>
       <div class="kv"><span>Strength</span><b style="color:${col(g.dir)}">${isFinite(g.score) ? (g.score >= 0 ? '+' : '−') + pct + '%' : '—'}</b> <i class="muted">(needs ±${Math.round(g.th * 100)}%)</i></div>
       <div class="meter sig-meter"><div class="mid"></div><div class="meter-fill" style="left:${g.score >= 0 ? 50 : 50 - pct / 2}%;width:${pct / 2}%;background:${col(g.dir)}"></div></div>
       <div class="kv"><span>Indicators</span>${g.dir ? `${agree} of ${voted} agree` : `${voted} voting, no clear majority`}</div>
+      ${g.blocked ? `<div class="kv"><span>Filtered out</span><span>votes say <b style="color:${col(g.rawDir)}">${g.rawDir > 0 ? 'BUY' : 'SELL'}</b> but ${esc(g.blocked)}</span></div>` : ''}
       <div class="kv"><span>Candle</span>last closed · ${fmtT(g.t)}</div>
       <div class="kv"><span>Forming candle</span><span style="color:${col(g.formingDir)}">${g.formingDir > 0 ? 'leaning BUY' : g.formingDir < 0 ? 'leaning SELL' : 'no signal yet'}</span></div>
-      ${e ? `<div class="kv"><span>Signal started</span><b style="color:${col(e.dir)}">${e.dir > 0 ? 'BUY' : 'SELL'}</b> @ ${fmtNum(e.price, dec)} <i class="muted">(${ago === 0 ? 'this candle' : ago + ' candles ago'})</i></div>` : ''}
+      ${lastHtml}
       ${p ? `<h4>Suggested levels (ATR-based)</h4>
         <div class="kv"><span>Entry</span>${fmtNum(p.entry, dec)}</div>
         <div class="kv"><span>Stop-loss</span><b style="color:${dn}">${fmtNum(p.sl, dec)}</b> <i class="muted">(${this.st.sig.sl} × ATR = ${fmtNum(Math.abs(p.entry - p.sl), dec)})</i></div>
         <div class="kv"><span>Take-profit</span><b style="color:${up}">${fmtNum(p.tp, dec)}</b> <i class="muted">(${this.st.sig.tp} × ATR)</i></div>
         <div class="kv"><span>Risk : reward</span>1 : ${p.rr.toFixed(2)}</div>` : ''}
+      <h4>Filters</h4>
+      <div class="kv"><span>Ranging filter</span>${F.minAdx ? `ADX ${isFinite(F.adx) ? F.adx.toFixed(0) : '—'} ${F.adx >= F.minAdx ? '≥' : '<'} ${F.minAdx} → <b style="color:${F.adx >= F.minAdx ? up : dn}">${F.adx >= F.minAdx ? 'trending, allowed' : 'ranging, blocked'}</b>` : 'off'}</div>
+      <div class="kv"><span>Trend filter</span>${trendTxt}</div>
       <h4>Indicator votes</h4>
       ${g.votes.map(v => `<div class="kv"><span>${esc(v.name)}</span><span class="${v.v == null ? 'muted' : ''}"><b style="color:${col(v.v)}">${v.v > 0 ? '▲' : v.v < 0 ? '▼' : '•'}</b> ${esc(v.txt)}</span></div>`).join('')}
       <h4>How these signals did on loaded history</h4>
       ${st.total ? `
         <div class="kv"><span>Signals</span>${st.total} <i class="muted">(${st.closed} finished, ${st.open} still open)</i></div>
-        <div class="kv"><span>Win rate</span><b style="color:${st.winRate >= st.breakEven ? up : dn}">${isFinite(st.winRate) ? st.winRate.toFixed(0) + '%' : '—'}</b> <i class="muted">(break-even ${st.breakEven.toFixed(0)}%)</i></div>
+        <div class="kv"><span>Win rate</span><b style="color:${st.winRate >= st.breakEven ? up : dn}">${isFinite(st.winRate) ? st.winRate.toFixed(0) + '%' : '—'}</b> <i class="muted">(break-even ${st.breakEven.toFixed(0)}% incl. costs)</i></div>
         <div class="kv"><span>Result</span><b style="color:${st.netR >= 0 ? up : dn}">${st.netR >= 0 ? '+' : ''}${st.netR.toFixed(1)}R</b> <i class="muted">(${st.wins} wins · ${st.losses} losses, avg ${isFinite(st.avgR) ? st.avgR.toFixed(2) : '—'}R)</i></div>
-        <p class="muted small">Tested on the ${this.provider.series.bars.length} candles loaded, with the stop & target above, no spread or fees. A small sample — treat it as a rough check, not proof.</p>
+        <div class="kv"><span>Costs</span>${F.costPct}% per trade ≈ ${isFinite(st.avgCostR) ? st.avgCostR.toFixed(2) : '—'}R each</div>
+        <div class="kv"><span>Profit factor</span>${isFinite(st.pf) ? st.pf.toFixed(2) : '—'} <i class="muted">(above 1 = made money)</i></div>
+        <div class="kv"><span>Worst drawdown</span>${st.maxDD.toFixed(1)}R <i class="muted">· longest losing run ${st.maxStreak}</i></div>
+        ${split}
+        <p class="muted small">Tested on the ${this.provider.series.bars.length} candles loaded (about ${span}), with the stop, target, filters and costs above. Still a small sample — use the all-timeframe test below for a wider check.</p>
         <div class="sig-hist">${g.events.slice(-8).reverse().map(x => `<div class="kv"><span>${fmtT(x.t)}</span><b style="color:${col(x.dir)}">${x.dir > 0 ? 'BUY' : 'SELL'}</b> ${fmtNum(x.price, dec)} <i class="${x.result === 'win' ? 'up' : x.result === 'loss' ? 'dn' : 'muted'}">${x.result}</i></div>`).join('')}</div>`
-        : '<p class="muted">No signals on the loaded history with these settings. Try lowering "Agreement needed".</p>'}`;
+        : '<p class="muted">No signals on the loaded history with these settings. Try lowering "Agreement needed" or "Min. ADX".</p>'}
+      ${this.renderMtf()}`;
+    el.querySelectorAll('[data-goto]').forEach(b => { b.onclick = () => { const t = document.querySelector(`#sideTabs [data-tab="${b.dataset.goto}"]`); if (t) t.click(); }; });
+  }
+  renderMtf() {
+    const m = this.mtf; if (!m) return '';
+    if (m.key !== this.mtfKey()) return '<p class="muted small">Settings changed since the all-timeframe test — run it again.</p>';
+    const up = this.colors.upText, dn = this.colors.downText;
+    const rows = m.rows.map(r => r.err ? `<tr><td>${r.tf}</td><td colspan="4" class="muted">${esc(r.err)}</td></tr>` : `<tr><td>${r.tf.toUpperCase()}</td><td>${r.st.closed}</td><td>${isFinite(r.st.winRate) ? r.st.winRate.toFixed(0) + '%' : '—'}</td><td>${r.st.breakEven.toFixed(0)}%</td><td style="color:${r.st.netR >= 0 ? up : dn};font-weight:700">${r.st.closed ? (r.st.netR >= 0 ? '+' : '') + r.st.netR.toFixed(1) + 'R' : '—'}</td></tr>`).join('');
+    return `<h4>All timeframes (1500 candles each)</h4>
+      <table class="mtf"><thead><tr><th>TF</th><th>Trades</th><th>Win</th><th>Need</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table>
+      ${m.busy ? '<p class="muted small">Testing…</p>' : '<p class="muted small">Same indicators, filters, stop / target and costs on each timeframe. "Need" = break-even win rate.</p>'}`;
   }
   renderSide() {
     if (this.sideTab === 'signal') this.renderSignal();
@@ -550,6 +682,38 @@ class App {
       (rows.length ? rows.map(r => `<div class="tape-row ${r.isBuy ? 'buy' : 'sell'} ${r.big ? 'big' : ''}"><span>${fmtT(r.t)}</span><span>${fmtNum(r.price, dec)}</span><span>${fmtVol(r.qty)}${r.big ? ' ●' : ''}</span></div>`).join('')
         : '<p class="muted pad">Waiting for trades…</p>') +
       `<p class="muted pad small">● = big trade (top ${100 - this.st.bigPct < 1 ? (100 - this.st.bigPct).toFixed(1) : (100 - this.st.bigPct).toFixed(0)}% by size, threshold ${fmtVol(s.bigThr)}).</p>`;
+  }
+  // the "Market overview" bias from the Insights tab, as data (used by the Overall view card)
+  insightsBias() {
+    const s = this.provider && this.provider.series, c = this.calc, smc = this.smc;
+    if (!s || !s.bars.length || !c) return null;
+    const b = s.bars, n = b.length - 1, last = b[n], d = [];
+    const e1 = c.ema1[n], e2 = c.ema2[n], fin = isFinite;
+    if (fin(e1) && fin(e2)) d.push(e1 > e2 ? 1 : -1);
+    if (fin(c.ema200[n])) d.push(last.c > c.ema200[n] ? 1 : -1);
+    if (fin(c.vwap.vwap[n])) d.push(last.c > c.vwap.vwap[n] ? 1 : -1);
+    if (fin(c.supertrend.dir[n])) d.push(c.supertrend.dir[n]);
+    if (fin(c.macd.hist[n])) d.push(c.macd.hist[n] > 0 ? 1 : -1);
+    const r = c.rsi[n]; if (fin(r)) d.push(r > 70 ? -1 : r < 30 ? 1 : r > 50 ? 1 : -1);
+    const sk = c.stoch.k[n]; if (fin(sk)) d.push(sk > 80 ? -1 : sk < 20 ? 1 : 0);
+    if (fin(c.ichimoku.spanA[n]) && fin(c.ichimoku.spanB[n])) { const top = Math.max(c.ichimoku.spanA[n], c.ichimoku.spanB[n]), bot = Math.min(c.ichimoku.spanA[n], c.ichimoku.spanB[n]); d.push(last.c > top ? 1 : last.c < bot ? -1 : 0); }
+    if (fin(c.psar.dir[n])) d.push(c.psar.dir[n]);
+    const cs = n > 10 ? c.cvd[n] - c.cvd[n - 10] : 0; d.push(cs > 0 ? 1 : cs < 0 ? -1 : 0);
+    if (smc && smc.trend) d.push(smc.trend);
+    const score = d.reduce((a, x) => a + x, 0), total = d.length || 1;
+    const dir = score > total * 0.25 ? 1 : score < -total * 0.25 ? -1 : 0;
+    return { dir, label: dir > 0 ? 'Bullish lean' : dir < 0 ? 'Bearish lean' : 'Mixed / neutral', bull: d.filter(x => x > 0).length, bear: d.filter(x => x < 0).length };
+  }
+  priceSourceNote() {
+    const p = this.provider;
+    if (this.st.source === 'binance' && p && SPOT_REF[p.symbol]) {
+      if (!p.align) return 'Raw Binance perpetual-contract price — not spot. Switch in ⚙ Settings → Gold / silver price.';
+      if (p.spotOffset == null) return 'Binance perpetual-contract price. Spot alignment is unavailable right now, so this can differ from spot XAUUSD.';
+      return `Binance ${p.symbol} perpetual contract, shifted ${p.spotOffset >= 0 ? '+' : '−'}${Math.abs(p.spotOffset).toFixed(2)} to match spot ${p.symbol.replace('USDT', 'USD')}${p.manualOffset ? `, plus your ${p.manualOffset >= 0 ? '+' : '−'}${Math.abs(p.manualOffset)} broker adjustment` : ''}.`;
+    }
+    if (this.st.source === 'mt5') return 'Your broker\'s MT5 prices (Bid).';
+    if (this.st.source === 'demo') return 'Simulated demo market — not real prices.';
+    return 'Binance live price.';
   }
   renderInsights() {
     const el = $('#side-insights'), s = this.provider && this.provider.series, c = this.calc, smc = this.smc;
@@ -622,6 +786,7 @@ class App {
         <div class="muted small">${esc(this.symbolLabel())} · ${this.st.tf}</div>
         <div class="big-price" style="color:${last.c >= last.o ? up : dn}">${fmtNum(last.c, dec)}</div>
         <div class="small">${tag((chg >= 0 ? '+' : '') + chg.toFixed(2) + '%', chg >= 0 ? 1 : -1)} <span class="muted">over loaded range (${b.length} bars)</span></div>
+        <div class="small muted">${esc(this.priceSourceNote())}</div>
       </div>
       <h4>Market overview (all indicators)</h4>
       <p class="muted small">Your trading signal from the indicators you switched on is in the <b>Signal</b> tab.</p>

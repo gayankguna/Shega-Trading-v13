@@ -88,37 +88,97 @@ const SIGNALS = (() => {
     return V;
   }
 
-  function compute(b, c, smc, I, cfg) {
+  // Higher timeframe used by the trend filter (1m → 15m, 5m → 1h, 15m → 4h, 1h → 4h, 4h → 1D, 1D → 1W)
+  const HTF = { 60e3: [15, '15m'], 3e5: [12, '1h'], 9e5: [16, '4h'], 36e5: [4, '4h'], 144e5: [6, '1D'], 864e5: [7, '1W'] };
+  const HTF_EMA = 20;
+
+  /* Higher-timeframe trend at each bar, using only HTF candles that had already CLOSED at that bar
+     (no look-ahead): +1 when the last closed HTF candle is above its 20 EMA, −1 below, NaN = not enough data. */
+  function htfTrend(b, tfMs) {
+    const N = b.length, out = new Array(N).fill(NaN), h = HTF[tfMs];
+    if (!h) return { dir: out, label: null };
+    const ms = tfMs * h[0], k = 2 / (HTF_EMA + 1);
+    let bucket = null, close = NaN, count = 0, ema = NaN, sum = 0, dir = NaN;
+    for (let i = 0; i < N; i++) {
+      const bk = Math.floor(b[i].t / ms);
+      if (bucket !== null && bk !== bucket) { // the previous HTF candle just closed
+        count++;
+        if (count <= HTF_EMA) { sum += close; if (count === HTF_EMA) ema = sum / HTF_EMA; } else ema = close * k + ema * (1 - k);
+        if (fin(ema)) dir = close > ema ? 1 : close < ema ? -1 : 0;
+      }
+      bucket = bk; close = b[i].c; out[i] = dir;
+    }
+    return { dir: out, label: h[1] };
+  }
+
+  function statsOf(list, slM, tpM) {
+    const done = list.filter(e => e.result === 'win' || e.result === 'loss');
+    const wins = done.filter(e => e.result === 'win').length, netR = done.reduce((s, e) => s + e.R, 0);
+    const avgCost = done.length ? done.reduce((s, e) => s + (e.costR || 0), 0) / done.length : 0;
+    let peak = 0, run = 0, maxDD = 0, streak = 0, maxStreak = 0;
+    for (const e of done) {
+      run += e.R; peak = Math.max(peak, run); maxDD = Math.max(maxDD, peak - run);
+      streak = e.result === 'loss' ? streak + 1 : 0; maxStreak = Math.max(maxStreak, streak);
+    }
+    const grossW = done.filter(e => e.R > 0).reduce((s, e) => s + e.R, 0), grossL = -done.filter(e => e.R < 0).reduce((s, e) => s + e.R, 0);
+    return {
+      total: list.length, closed: done.length, wins, losses: done.length - wins,
+      winRate: done.length ? wins / done.length * 100 : NaN, netR, avgR: done.length ? netR / done.length : NaN,
+      // with costs, a win pays (rr − c) and a loss costs (1 + c), so break-even = (1 + c) / (rr + 1)
+      breakEven: 100 * (1 + avgCost) / (tpM / slM + 1), avgCostR: avgCost,
+      pf: grossL > 0 ? grossW / grossL : NaN, maxDD, maxStreak,
+      open: list.filter(e => e.result === 'open').length,
+    };
+  }
+
+  /* cfg: th, minVotes, sl, tp (× ATR), minAdx (0 = off), trend ('htf' | 'ema200' | 'off'),
+     cost (spread + fees per round trip, % of price). tfMs = candle length, for the higher-timeframe filter. */
+  function compute(b, c, smc, I, cfg, tfMs) {
     const N = b.length, V = voters(b, c, smc, I);
     const th = Math.max(0.1, Math.min(1, (+cfg.th || 60) / 100)), minV = Math.max(1, +cfg.minVotes || 2);
-    const score = new Array(N).fill(NaN), state = new Array(N).fill(0);
+    const minAdx = Math.max(0, +cfg.minAdx || 0), trendMode = cfg.trend || 'off', costPct = Math.max(0, +cfg.cost || 0);
+    const adx = c.adx && c.adx.adx, htf = trendMode === 'htf' ? htfTrend(b, tfMs) : null;
+    const trendAt = i => trendMode === 'htf' ? htf.dir[i]
+      : trendMode === 'ema200' ? (fin(c.ema200 && c.ema200[i]) ? sgn(b[i].c - c.ema200[i]) : NaN) : NaN;
+    // why a vote majority was NOT allowed to become a signal (null = allowed)
+    const blockedBy = (i, d) => {
+      if (minAdx && fin(adx[i]) && adx[i] < minAdx) return `ADX ${adx[i].toFixed(0)} < ${minAdx} (ranging market)`;
+      const t = trendAt(i);
+      if (fin(t) && t && t !== d) return `against the ${trendMode === 'htf' ? htf.label : 'EMA 200'} trend`;
+      return null;
+    };
+    const score = new Array(N).fill(NaN), raw = new Array(N).fill(0), state = new Array(N).fill(0);
     for (let i = 0; i < N; i++) {
       let s = 0, n = 0;
       for (const v of V) { const r = v.f(i); if (r) { s += r[0]; n++; } }
-      if (n >= minV) { score[i] = s / n; state[i] = score[i] >= th ? 1 : score[i] <= -th ? -1 : 0; }
+      if (n >= minV) {
+        score[i] = s / n; raw[i] = score[i] >= th ? 1 : score[i] <= -th ? -1 : 0;
+        state[i] = raw[i] && !blockedBy(i, raw[i]) ? raw[i] : 0;
+      }
     }
     // signal events on CLOSED candles only (the last candle is still forming)
     const events = [], lastClosed = N - 2;
     for (let i = 1; i <= lastClosed; i++) if (state[i] && state[i] !== state[i - 1]) events.push({ i, t: b[i].t, dir: state[i], price: b[i].c });
 
-    // test each signal: ATR stop & target, whichever is hit first (both in one candle = counted as loss)
+    // test each signal: ATR stop & target, whichever is hit first (both in one candle = counted as loss).
+    // Spread + fees are charged on every trade, in R (cost ÷ stop distance).
     const slM = +cfg.sl || 1.5, tpM = +cfg.tp || 3;
     for (const e of events) {
-      const a = c.atr[e.i]; if (!fin(a)) { e.result = 'n/a'; continue; }
+      const a = c.atr[e.i]; if (!fin(a) || !(a > 0)) { e.result = 'n/a'; continue; }
       e.sl = e.price - e.dir * slM * a; e.tp = e.price + e.dir * tpM * a; e.result = 'open';
+      e.costR = (e.price * costPct / 100) / (slM * a);
       for (let j = e.i + 1; j < N; j++) {
         const hitSL = e.dir > 0 ? b[j].l <= e.sl : b[j].h >= e.sl, hitTP = e.dir > 0 ? b[j].h >= e.tp : b[j].l <= e.tp;
-        if (hitSL) { e.result = 'loss'; e.R = -1; e.exitI = j; break; }
-        if (hitTP) { e.result = 'win'; e.R = tpM / slM; e.exitI = j; break; }
+        if (hitSL) { e.result = 'loss'; e.R = -1 - e.costR; e.exitI = j; break; }
+        if (hitTP) { e.result = 'win'; e.R = tpM / slM - e.costR; e.exitI = j; break; }
       }
     }
-    const done = events.filter(e => e.result === 'win' || e.result === 'loss');
-    const wins = done.filter(e => e.result === 'win').length, netR = done.reduce((s, e) => s + e.R, 0);
-    const stats = {
-      total: events.length, closed: done.length, wins, losses: done.length - wins,
-      winRate: done.length ? wins / done.length * 100 : NaN, netR, avgR: done.length ? netR / done.length : NaN,
-      breakEven: 100 * slM / (slM + tpM), open: events.filter(e => e.result === 'open').length,
-    };
+    const stats = statsOf(events, slM, tpM);
+    // earlier 70% of the loaded candles vs the latest 30%: if the edge only shows up in one part, it isn't reliable
+    const cut = Math.floor(N * 0.7);
+    stats.early = statsOf(events.filter(e => e.i < cut), slM, tpM);
+    stats.late = statsOf(events.filter(e => e.i >= cut), slM, tpM);
+    stats.cutT = b[cut] && b[cut].t;
 
     // votes on the last closed candle + the forming candle
     const at = i => V.map(v => { const r = v.f(i); return { id: v.id, name: v.name, v: r ? r[0] : null, txt: r ? r[1] : (v.idle || 'not enough data') }; });
@@ -147,10 +207,16 @@ const SIGNALS = (() => {
     else if (dir && fin(a)) trade = { dir, entry, sl: entry - dir * slM * a, tp: entry + dir * tpM * a, i };
     const forecast = { H, from: N - 1, price: P, cone, trade, barsToTP };
 
+    const le2 = events[events.length - 1] || null;
     return {
       forecast,
       voters: V.length, votes: at(i), score: score[i], dir, i, t: b[i] && b[i].t,
       formingScore: score[N - 1], formingDir: state[N - 1],
+      // filters on the last closed candle: the raw vote result and what (if anything) blocked it
+      rawDir: raw[i], blocked: raw[i] && !dir ? blockedBy(i, raw[i]) : null,
+      filters: { minAdx, adx: adx ? adx[i] : NaN, trend: trendMode, trendDir: trendAt(i), htfLabel: htf && htf.label, costPct },
+      // the newest signal is "active" only while its direction still holds and its stop / target hasn't been hit
+      activeEvent: le2 && le2.result === 'open' && le2.dir === dir ? le2 : null,
       plan: dir && fin(a) ? { dir, entry, sl: entry - dir * slM * a, tp: entry + dir * tpM * a, atr: a, rr: tpM / slM } : null,
       lastEvent: events[events.length - 1] || null, events, stats, th, scoreArr: score,
     };
