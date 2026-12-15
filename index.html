@@ -22,7 +22,7 @@
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="stylesheet" href="css/style.css?v=14">
+  <link rel="stylesheet" href="css/style.css?v=15">
 </head>
 <body data-theme="dark">
   <header class="toolbar">
@@ -148,6 +148,18 @@
         <p>The strip in the toolbar shows the trend on 15m, 1H, 4H and 1D (▲ price above EMA 20 above EMA 50, ▼ the opposite, ◆ mixed), refreshed every minute. <b>Levels</b> draws yesterday's high / low (PDH / PDL, UTC day) and the Asian range (Tokyo open to London open). Dotted lines mark the Tokyo, London and New York opens, following daylight saving.</p>
         <h4>Price alerts &amp; Telegram</h4>
         <p>Add a price under <b>Price alerts</b> in the Signal tab; it fires once when price reaches it (sound, notification, toast). To get alerts on your phone, create a bot with <b>@BotFather</b>, send it a message, get your chat ID from <b>@userinfobot</b>, then enter both in ⚙ Settings → Telegram alerts and press <i>Send a test message</i>. The token stays in this browser only.</p>
+        <h4>Next-candle entry &amp; exit styles</h4>
+        <p>A signal is only known when its candle closes, so every tested trade is entered at the <b>next candle's open</b> — like you would in real life. <b>Exit style</b> (Signal settings) chooses how trades close: fixed stop + target, move the stop to breakeven at +1R, take half off at +1R, or a trailing stop with no target. The table under the results compares all four on the same signals.</p>
+        <h4>What to expect over 100 trades</h4>
+        <p>The backtest trades are shuffled 2,000 times to show a normal longest losing run and worst drawdown, in R and in % of your account at your risk %. Example: at a 41% win rate the longest losing run in 100 trades is about ln 100 ÷ ln(1/0.59) ≈ 9.</p>
+        <h4>Paper trading &amp; daily limit</h4>
+        <p>While the page is open, every new signal is paper-traded automatically (Journal tab, tag <i>paper</i>) with your exit style and position size, so you build a forward test. The <b>daily limit</b> pauses signal alerts after the set loss in R or number of trades for the day (your own trades, not paper).</p>
+        <h4>Other markets</h4>
+        <p><b>Test on gold, silver &amp; BTC</b> runs the same settings on 1500 candles of each. Rules that only work on one chart are often just fitted to it.</p>
+        <h4>Backup &amp; restore</h4>
+        <p>Journal tab → <b>Download backup</b> saves your trades, screenshots and settings (never the Telegram token) to a file; <b>Restore backup</b> adds them back on any computer.</p>
+        <h4>Alerts with the site closed</h4>
+        <p>A GitHub Action in the repo (<code>.github/workflows/signals.yml</code>) checks for new 4H and 1D gold signals every 15 minutes with the same code as this page and sends them to Telegram. It needs two repo secrets, <code>TELEGRAM_BOT_TOKEN</code> and <code>TELEGRAM_CHAT_ID</code>. ⚙ Settings → <i>Download settings for phone alerts</i> gives it your current settings.</p>
         <h4>Presets</h4>
         <p>The <b>Preset…</b> menu in the toolbar switches a whole group of indicators at once (Clean, Scalp, Trend, Order flow, Everything). Your lengths and settings are kept. Because the signal votes with the indicators that are on, a preset also changes the signal.</p>
         <h4>Drawing tools</h4>
@@ -192,15 +204,15 @@
   </div>
   <div id="toast" class="toast"></div>
 
-  <script src="js/indicators.js?v=14"></script>
-  <script src="js/smc.js?v=14"></script>
-  <script src="js/signals.js?v=14"></script>
-  <script src="js/data.js?v=14"></script>
-  <script src="js/chart.js?v=14"></script>
-  <script src="js/drawings.js?v=14"></script>
-  <script src="js/news.js?v=14"></script>
-  <script src="js/ai.js?v=14"></script>
-  <script src="js/extras.js?v=14"></script>
-  <script src="js/app.js?v=14"></script>
+  <script src="js/indicators.js?v=15"></script>
+  <script src="js/smc.js?v=15"></script>
+  <script src="js/signals.js?v=15"></script>
+  <script src="js/data.js?v=15"></script>
+  <script src="js/chart.js?v=15"></script>
+  <script src="js/drawings.js?v=15"></script>
+  <script src="js/news.js?v=15"></script>
+  <script src="js/ai.js?v=15"></script>
+  <script src="js/extras.js?v=15"></script>
+  <script src="js/app.js?v=15"></script>
 </body>
 </html>

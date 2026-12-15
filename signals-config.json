@@ -1,0 +1,196 @@
+{
+ "note": "Settings for the Telegram alerts GitHub Action. Download your own from the site: Settings > Telegram alerts > Download settings for phone alerts.",
+ "markets": [
+  "XAUUSDT"
+ ],
+ "timeframes": [
+  "4h",
+  "1d"
+ ],
+ "swingLen": 5,
+ "sig": {
+  "th": 60,
+  "minVotes": 3,
+  "sl": 1.5,
+  "tp": 3,
+  "show": true,
+  "alert": false,
+  "minAdx": 20,
+  "trend": "htf",
+  "cost": 0.01,
+  "newsMin": 15,
+  "exit": "fixed"
+ },
+ "ind": {
+  "ema1": {
+   "on": true,
+   "len": 9
+  },
+  "ema2": {
+   "on": true,
+   "len": 21
+  },
+  "sma1": {
+   "on": false,
+   "len": 50
+  },
+  "sma2": {
+   "on": false,
+   "len": 200
+  },
+  "bb": {
+   "on": false,
+   "len": 20,
+   "mult": 2
+  },
+  "vwap": {
+   "on": true
+  },
+  "ichimoku": {
+   "on": false,
+   "t": 9,
+   "k": 26,
+   "s": 52
+  },
+  "psar": {
+   "on": false,
+   "step": 0.02,
+   "max": 0.2
+  },
+  "supertrend": {
+   "on": false,
+   "len": 10,
+   "mult": 3
+  },
+  "keltner": {
+   "on": false,
+   "len": 20,
+   "mult": 1.5
+  },
+  "donchian": {
+   "on": false,
+   "len": 20
+  },
+  "fib": {
+   "on": false,
+   "lookback": 100
+  },
+  "dcf": {
+   "on": false,
+   "len": 20,
+   "fc": 20
+  },
+  "ast": {
+   "on": false,
+   "len": 10,
+   "mult": 3,
+   "train": 100
+  },
+  "tdi": {
+   "on": false,
+   "rsi": 13,
+   "price": 2,
+   "sig": 7,
+   "band": 34
+  },
+  "volume": {
+   "on": true
+  },
+  "delta": {
+   "on": true
+  },
+  "cvd": {
+   "on": false
+  },
+  "rsi": {
+   "on": true,
+   "len": 14
+  },
+  "macd": {
+   "on": false,
+   "fast": 12,
+   "slow": 26,
+   "sig": 9
+  },
+  "stoch": {
+   "on": false,
+   "k": 14,
+   "d": 3,
+   "smooth": 3
+  },
+  "atr": {
+   "on": false,
+   "len": 14
+  },
+  "adx": {
+   "on": false,
+   "len": 14
+  },
+  "cci": {
+   "on": false,
+   "len": 20
+  },
+  "obv": {
+   "on": false
+  },
+  "mfi": {
+   "on": false,
+   "len": 14
+  },
+  "willr": {
+   "on": false,
+   "len": 14
+  },
+  "profile": {
+   "on": true
+  },
+  "bigtrades": {
+   "on": true
+  },
+  "imbalance": {
+   "on": true
+  },
+  "pred": {
+   "on": true
+  },
+  "news": {
+   "on": true
+  },
+  "sniper": {
+   "on": true,
+   "trend": 50,
+   "fast": 21,
+   "rsi": 7,
+   "cool": 5
+  },
+  "ddiv": {
+   "on": true,
+   "left": 5,
+   "right": 3
+  },
+  "levels": {
+   "on": true
+  },
+  "sessions": {
+   "on": true
+  },
+  "smcStructure": {
+   "on": true
+  },
+  "smcOB": {
+   "on": true
+  },
+  "smcFVG": {
+   "on": true
+  },
+  "smcLiq": {
+   "on": false
+  },
+  "smcPD": {
+   "on": false
+  },
+  "smcSwings": {
+   "on": false
+  }
+ }
+}
