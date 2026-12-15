@@ -5,8 +5,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Pulse Terminal — trading terminal</title>
   <meta name="description" content="Browser trading terminal: candlesticks, footprint, volume profile, order flow, Smart Money Concepts and 20+ indicators.">
+  <meta name="theme-color" content="#0b0e14">
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="css/style.css?v=12">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Pulse">
+  <!-- link previews (WhatsApp, Facebook, LinkedIn, X) -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Pulse Terminal">
+  <meta property="og:title" content="Pulse Terminal — free browser trading terminal">
+  <meta property="og:description" content="Live gold, silver and crypto charts with footprint, order flow, Smart Money Concepts and rule-based signals with honest backtests.">
+  <meta property="og:url" content="https://gayankguna.github.io/Shega-Trading-v13/">
+  <meta property="og:image" content="https://gayankguna.github.io/Shega-Trading-v13/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="css/style.css?v=13">
 </head>
 <body data-theme="dark">
   <header class="toolbar">
@@ -30,6 +46,7 @@
       <button data-mode="candles">Candles</button><button data-mode="footprint">Footprint</button>
     </div>
 
+    <select id="preset" title="Indicator preset — switch a whole group of indicators at once"></select>
     <div class="chips" id="chips"></div>
 
     <div class="tb-right">
@@ -59,8 +76,8 @@
     <aside class="side">
       <div class="side-tabs" id="sideTabs">
         <button data-tab="signal" class="on">Signal</button>
-        <button data-tab="ai">🤖 AI</button>
-        <button data-tab="news">📅 News</button>
+        <button data-tab="ai" title="AI chart analyst">AI</button>
+        <button data-tab="news" title="News & economic calendar">News</button>
         <button data-tab="insights">Insights</button>
         <button data-tab="tape">Tape</button>
         <button data-tab="help">Help</button>
@@ -110,6 +127,12 @@
         <p class="muted">A prediction is a scenario from the indicators, not a promise — price can hit the stop first.</p>
         <h4>Trading signal</h4>
         <p>The <b>Signal</b> tab combines only the indicators you have switched on. Each one votes up, down or neutral on the last <b>closed</b> candle. When enough agree (default 60%) you get <b>BUY</b> or <b>SELL</b>, otherwise <b>WAIT</b>. Stop-loss and take-profit are suggested from ATR, and the tab shows how the same rules did on the loaded history. Volume, Profile, Big trades and Imbalance don't vote. Educational only — not financial advice.</p>
+        <p><b>Overall view</b> (top of the Signal tab) puts the four panels side by side — the technical signal, the AI read, the Insights market overview and the news calendar — and says whether they agree. Click a row to open that tab.</p>
+        <p><b>Filters</b> stop a vote majority from becoming a signal when the market is ranging (<b>Min. ADX</b>, default 20) or when it would trade against the trend (<b>Trend filter</b>: the higher timeframe — 1m uses 15m, 5m uses 1h, 15m and 1h use 4h — or the EMA 200). When a signal is blocked, the tab says why.</p>
+        <p><b>Costs</b>: every tested trade pays the spread + fees you set (% of price, default 0.01% ≈ $0.36 on gold at 3,600). Results, win rate needed to break even, profit factor and drawdown all include it. The history is split into the <b>earlier 70%</b> and the <b>latest 30%</b> of candles — a rule that only works in one part is not reliable. <b>Test these settings on all timeframes</b> runs the same rules on 1500 candles of every timeframe.</p>
+        <p>On the chart only the signal that is still <b>active</b> is drawn in full colour; finished and expired ones are faded.</p>
+        <h4>Presets</h4>
+        <p>The <b>Preset…</b> menu in the toolbar switches a whole group of indicators at once (Clean, Scalp, Trend, Order flow, Everything). Your lengths and settings are kept. Because the signal votes with the indicators that are on, a preset also changes the signal.</p>
         <h4>Drawing tools</h4>
         <p>The toolbar on the left has trend line, ray, extended line, arrow, horizontal line &amp; ray, vertical line, parallel channel, Auto Fib, Fibonacci retracement &amp; extension, long / short position (risk-reward), price &amp; date range, rectangle, text and brush.</p>
         <ul>
@@ -136,7 +159,8 @@
         <h4>Indicators</h4>
         <p>EMA, SMA, VWAP, Bollinger, Keltner, Donchian, Ichimoku, SuperTrend, Parabolic SAR on price; Volume, Delta, CVD, RSI, MACD, Stochastic, ATR, ADX/DMI, CCI, MFI, Williams %R, OBV in their own panes. Open <b>ƒx Indicators</b> to switch them on and change lengths.</p>
         <h4>Data</h4>
-        <p><b>XAUUSD / XAGUSD</b> — live gold and silver from Binance's XAUUSDT / XAGUSDT perpetual contracts, which track the spot price (it can differ from your broker's quote by a few cents). Real traded volume, so footprint and order flow work.</p>
+        <p><b>XAUUSD / XAGUSD</b> — live gold and silver from Binance's XAUUSDT / XAGUSDT perpetual contracts. The contract trades a little away from spot, so by default every price is shifted to match spot XAUUSD / XAGUSD — the status at the top right shows the shift (e.g. <i>spot-aligned (−42.65)</i>) and the Insights tab explains it. Turn it off in ⚙ Settings → Gold / silver price to see the raw contract price. Real traded volume, so footprint and order flow work. On start the last 3000 candles are loaded.</p>
+        <p><b>Install as an app</b> — in Chrome or Edge use the install icon in the address bar; on a phone use <i>Add to Home screen</i>.</p>
         <p><b>Binance</b> — free public live data for crypto (no account needed). Footprint rows exist only for bars built from live/recent trades, so use 1m for footprint. <b>Demo</b> — a simulated market that works offline.</p>
         <p class="disclaimer">For education only. Nothing here is financial advice. Trading involves risk of loss.</p>
       </div>
@@ -151,14 +175,14 @@
   </div>
   <div id="toast" class="toast"></div>
 
-  <script src="js/indicators.js?v=12"></script>
-  <script src="js/smc.js?v=12"></script>
-  <script src="js/signals.js?v=12"></script>
-  <script src="js/data.js?v=12"></script>
-  <script src="js/chart.js?v=12"></script>
-  <script src="js/drawings.js?v=12"></script>
-  <script src="js/news.js?v=12"></script>
-  <script src="js/ai.js?v=12"></script>
-  <script src="js/app.js?v=12"></script>
+  <script src="js/indicators.js?v=13"></script>
+  <script src="js/smc.js?v=13"></script>
+  <script src="js/signals.js?v=13"></script>
+  <script src="js/data.js?v=13"></script>
+  <script src="js/chart.js?v=13"></script>
+  <script src="js/drawings.js?v=13"></script>
+  <script src="js/news.js?v=13"></script>
+  <script src="js/ai.js?v=13"></script>
+  <script src="js/app.js?v=13"></script>
 </body>
 </html>
