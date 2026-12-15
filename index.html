@@ -22,7 +22,7 @@
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="stylesheet" href="css/style.css?v=13">
+  <link rel="stylesheet" href="css/style.css?v=14">
 </head>
 <body data-theme="dark">
   <header class="toolbar">
@@ -49,6 +49,7 @@
     <select id="preset" title="Indicator preset — switch a whole group of indicators at once"></select>
     <div class="chips" id="chips"></div>
 
+    <div class="htf-strip" id="htfStrip" title="Trend on higher timeframes: ▲ up (price above EMA 20 above EMA 50), ▼ down, ◆ mixed"></div>
     <div class="tb-right">
       <button id="btnIndicators" class="btn">ƒx Indicators</button>
       <button id="btnSettings" class="btn icon" title="Settings" aria-label="Settings">⚙</button>
@@ -79,6 +80,7 @@
         <button data-tab="ai" title="AI chart analyst">AI</button>
         <button data-tab="news" title="News & economic calendar">News</button>
         <button data-tab="insights">Insights</button>
+        <button data-tab="journal" title="Trade journal">Journal</button>
         <button data-tab="tape">Tape</button>
         <button data-tab="help">Help</button>
         <button id="sideToggle" class="collapse" title="Hide / show panel" aria-label="Toggle side panel">⇥</button>
@@ -87,6 +89,7 @@
       <div class="side-body hidden" id="side-ai"></div>
       <div class="side-body hidden" id="side-news"></div>
       <div class="side-body hidden" id="side-insights"></div>
+      <div class="side-body hidden" id="side-journal"></div>
       <div class="side-body hidden" id="side-tape"></div>
       <div class="side-body hidden" id="side-help">
         <h4>Controls</h4>
@@ -131,6 +134,20 @@
         <p><b>Filters</b> stop a vote majority from becoming a signal when the market is ranging (<b>Min. ADX</b>, default 20) or when it would trade against the trend (<b>Trend filter</b>: the higher timeframe — 1m uses 15m, 5m uses 1h, 15m and 1h use 4h — or the EMA 200). When a signal is blocked, the tab says why.</p>
         <p><b>Costs</b>: every tested trade pays the spread + fees you set (% of price, default 0.01% ≈ $0.36 on gold at 3,600). Results, win rate needed to break even, profit factor and drawdown all include it. The history is split into the <b>earlier 70%</b> and the <b>latest 30%</b> of candles — a rule that only works in one part is not reliable. <b>Test these settings on all timeframes</b> runs the same rules on 1500 candles of every timeframe.</p>
         <p>On the chart only the signal that is still <b>active</b> is drawn in full colour; finished and expired ones are faded.</p>
+        <h4>Equity curve &amp; best timeframe</h4>
+        <p>Under the backtest results, the <b>equity curve</b> shows the running total in R, trade by trade, with a dashed line where the latest 30% starts. The all-timeframe test now runs by itself (about 5 s after the settings stop changing, kept for 6 hours), and the <b>Overall view</b> says which timeframes were profitable after costs.</p>
+        <h4>Position size</h4>
+        <p>Enter your account size and risk % under the signal settings. For the suggested stop it shows the risk in $, the lot size (rounded down to 0.01) and how much of that risk the spread + fees eat. Contract sizes: gold 100 oz per lot, silver 5,000 oz, FX 100,000 units, crypto 1 coin — change <b>Units per lot</b> if your broker differs. Assumes a USD account.</p>
+        <h4>Excel export</h4>
+        <p><b>Download Excel</b> saves an .xlsx with four sheets: Summary (settings + live formulas), Trades (every backtested signal), Timeframes and your Journal.</p>
+        <h4>Journal</h4>
+        <p>Log the trades you actually take. <b>Fill from current signal</b> copies the entry, stop, target and lot size. Each trade is marked <i>signal</i> (a signal in the same direction fired within 5 candles) or <i>own idea</i>, so you can compare both with the backtest. Screenshots are kept in this browser; download the Excel file as a backup.</p>
+        <h4>News blackout</h4>
+        <p>Within ± the set minutes of a high-impact release for your symbol (default 15), a warning shows in the Signal tab and new-signal alerts are paused. Past signals near a known release are tagged <i>news</i>. This works only for this week's calendar.</p>
+        <h4>Trend strip, daily levels &amp; sessions</h4>
+        <p>The strip in the toolbar shows the trend on 15m, 1H, 4H and 1D (▲ price above EMA 20 above EMA 50, ▼ the opposite, ◆ mixed), refreshed every minute. <b>Levels</b> draws yesterday's high / low (PDH / PDL, UTC day) and the Asian range (Tokyo open to London open). Dotted lines mark the Tokyo, London and New York opens, following daylight saving.</p>
+        <h4>Price alerts &amp; Telegram</h4>
+        <p>Add a price under <b>Price alerts</b> in the Signal tab; it fires once when price reaches it (sound, notification, toast). To get alerts on your phone, create a bot with <b>@BotFather</b>, send it a message, get your chat ID from <b>@userinfobot</b>, then enter both in ⚙ Settings → Telegram alerts and press <i>Send a test message</i>. The token stays in this browser only.</p>
         <h4>Presets</h4>
         <p>The <b>Preset…</b> menu in the toolbar switches a whole group of indicators at once (Clean, Scalp, Trend, Order flow, Everything). Your lengths and settings are kept. Because the signal votes with the indicators that are on, a preset also changes the signal.</p>
         <h4>Drawing tools</h4>
@@ -175,14 +192,15 @@
   </div>
   <div id="toast" class="toast"></div>
 
-  <script src="js/indicators.js?v=13"></script>
-  <script src="js/smc.js?v=13"></script>
-  <script src="js/signals.js?v=13"></script>
-  <script src="js/data.js?v=13"></script>
-  <script src="js/chart.js?v=13"></script>
-  <script src="js/drawings.js?v=13"></script>
-  <script src="js/news.js?v=13"></script>
-  <script src="js/ai.js?v=13"></script>
-  <script src="js/app.js?v=13"></script>
+  <script src="js/indicators.js?v=14"></script>
+  <script src="js/smc.js?v=14"></script>
+  <script src="js/signals.js?v=14"></script>
+  <script src="js/data.js?v=14"></script>
+  <script src="js/chart.js?v=14"></script>
+  <script src="js/drawings.js?v=14"></script>
+  <script src="js/news.js?v=14"></script>
+  <script src="js/ai.js?v=14"></script>
+  <script src="js/extras.js?v=14"></script>
+  <script src="js/app.js?v=14"></script>
 </body>
 </html>
