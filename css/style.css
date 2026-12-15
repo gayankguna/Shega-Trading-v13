@@ -293,3 +293,9 @@ canvas.eq { display: block; width: 100%; height: 96px; margin: 8px 0 4px; border
 .side-tabs button { font-size: 11.5px; padding: 10px 5px; flex: 1 1 auto; }
 .side-tabs .collapse { flex: 0 0 30px; }
 input[type="password"] { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; height: 28px; padding: 0 7px; color: var(--text); }
+
+/* v15: paper trades, daily limit, exit comparison */
+.jtag.paper { color: #38bdf8; border-color: #38bdf8; }
+.blackout.guard { border-color: var(--dn); background: color-mix(in srgb, var(--dn) 12%, transparent); }
+table.mtf tr.cur td { color: var(--accent); }
+.hint .btn { height: 26px; font-size: 11.5px; margin-top: 4px; }
