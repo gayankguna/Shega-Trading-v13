@@ -6,7 +6,10 @@ const STORE_KEY = 'pulse.settings.v1';
 const DEFAULTS = {
   source: 'binance', symbol: 'XAUUSDT', demoSymbol: 'GC', tf: '1m', mode: 'candles',
   alignSpot: true, metalOffset: 0, mt5Symbol: 'XAUUSD', mt5Port: 8777,
-  sig: { th: 60, minVotes: 3, sl: 1.5, tp: 3, show: true, alert: false, minAdx: 20, trend: 'htf', cost: 0.01 },
+  sig: { th: 60, minVotes: 3, sl: 1.5, tp: 3, show: true, alert: false, minAdx: 20, trend: 'htf', cost: 0.01, newsMin: 15 },
+  risk: { account: 5000, pct: 1, units: 0 },
+  tg: { token: '', chat: '', on: false },
+  alerts: [],
   view: { shift: true, shiftPct: 12, autoScroll: true },
   ai: { key: '', model: 'claude-opus-5-5' },
   theme: 'dark', palette: 'gr', imbRatio: 3, bigPct: 99, swingLen: 5, tz: 'local', brand: 'Pulse Terminal',
@@ -23,6 +26,7 @@ const DEFAULTS = {
     mfi: { on: false, len: 14 }, willr: { on: false, len: 14 },
     profile: { on: true }, bigtrades: { on: true }, imbalance: { on: true }, pred: { on: true }, news: { on: true },
     sniper: { on: true, trend: 50, fast: 21, rsi: 7, cool: 5 }, ddiv: { on: true, left: 5, right: 3 },
+    levels: { on: true }, sessions: { on: true },
     smcStructure: { on: true }, smcOB: { on: true }, smcFVG: { on: true }, smcLiq: { on: false }, smcPD: { on: false }, smcSwings: { on: false },
   },
 };
@@ -68,6 +72,10 @@ const IND_META = [
     { id: 'ddiv', name: 'Delta divergence (price vs CVD swings + absorption bars)', params: { left: 'Swing bars left', right: 'Swing bars right' } },
     { id: 'news', name: 'Upcoming news markers on the chart' },
   ] },
+  { group: 'Levels & sessions', items: [
+    { id: 'levels', name: 'Daily levels — previous day high / low (PDH / PDL) + Asian range' },
+    { id: 'sessions', name: 'Session opens — Tokyo, London, New York (follows daylight saving)' },
+  ] },
   { group: 'Smart Money Concepts', items: [
     { id: 'smcStructure', name: 'Market structure — BOS / CHoCH' },
     { id: 'smcOB', name: 'Order Blocks (grey when mitigated)' },
@@ -84,15 +92,16 @@ const QUICK = [
   { id: 'dcf', label: 'DC Forecast' }, { id: 'ast', label: 'Adaptive ST' }, { id: 'profile', label: 'Profile' },
   { id: 'imbalance', label: 'Imbalance' }, { id: 'bigtrades', label: 'Big trades' },
   { id: 'smc', label: 'SMC', group: ['smcStructure', 'smcOB', 'smcFVG'] },
+  { id: 'lvl', label: 'Levels', group: ['levels', 'sessions'] },
 ];
 
 // One click switches a whole group of indicators (lengths and other settings are kept).
 // Note: the Signal tab only uses the indicators that are ON, so a preset also changes the signal.
 const PRESETS = {
-  clean: { name: 'Clean — price + averages', on: ['ema1', 'ema2', 'vwap', 'volume', 'pred', 'news'] },
-  scalp: { name: 'Scalp — 1m / 5m entries', on: ['ema1', 'ema2', 'vwap', 'sniper', 'ddiv', 'volume', 'delta', 'profile', 'imbalance', 'pred', 'news'] },
-  trend: { name: 'Trend — swing direction', on: ['ema1', 'ema2', 'sma2', 'supertrend', 'adx', 'macd', 'smcStructure', 'pred', 'news'] },
-  flow: { name: 'Order flow', on: ['vwap', 'volume', 'delta', 'cvd', 'profile', 'bigtrades', 'imbalance', 'ddiv', 'news'] },
+  clean: { name: 'Clean — price + averages', on: ['ema1', 'ema2', 'vwap', 'volume', 'pred', 'news', 'levels', 'sessions'] },
+  scalp: { name: 'Scalp — 1m / 5m entries', on: ['ema1', 'ema2', 'vwap', 'sniper', 'ddiv', 'volume', 'delta', 'profile', 'imbalance', 'pred', 'news', 'levels', 'sessions'] },
+  trend: { name: 'Trend — swing direction', on: ['ema1', 'ema2', 'sma2', 'supertrend', 'adx', 'macd', 'smcStructure', 'pred', 'news', 'levels', 'sessions'] },
+  flow: { name: 'Order flow', on: ['vwap', 'volume', 'delta', 'cvd', 'profile', 'bigtrades', 'imbalance', 'ddiv', 'news', 'levels', 'sessions'] },
   full: { name: 'Everything (original default)', on: null },
 };
 
@@ -136,6 +145,7 @@ class App {
     this.draw = new Drawings(this);
     this.news = new NEWS.News(this);
     this.ai = new AI.Analyst(this);
+    this.x = new EXTRAS.Extras(this);
     this.buildToolbar();
     this.bindSide();
     this.startProvider();
@@ -190,6 +200,7 @@ class App {
     const src = this.st.source;
     if (this.news) this.news.refresh();
     if (this.ai) this.ai.claudeText = '';
+    if (this.x) { this.x.onProviderStart(); this.x.renderAlerts(); }
     this.draw.setSymbol(src === 'demo' ? 'demo:' + this.st.demoSymbol : src === 'mt5' ? 'mt5:' + this.st.mt5Symbol : 'binance:' + this.st.symbol);
     const onData = () => { this.dirty = true; };
     const onStatus = (k, t) => this.setStatus(k, t);
@@ -269,7 +280,7 @@ class App {
     const p = this.provider;
     if (!p || typeof p.historyBars !== 'function') { this.toast('The all-timeframe test needs live data (Binance or MT5), not the demo market.'); return; }
     const key = this.mtfKey();
-    this.mtf = { key, busy: true, rows: [] }; this._forceSide = true; this.renderSide();
+    this.mtf = { key, busy: true, rows: [], ranAt: performance.now() }; this._forceSide = true; this.renderSide();
     for (const tf of ['1m', '5m', '15m', '1h', '4h', '1d']) {
       try {
         const b = await p.historyBars(tf, 1500);
@@ -279,9 +290,10 @@ class App {
       } catch (e) { this.mtf.rows.push({ tf, err: String(e.message || e).slice(0, 60) }); }
       this._forceSide = true; this.renderSide();
     }
-    this.mtf.busy = false; this._forceSide = true; this.renderSide();
+    this.mtf.busy = false; this.mtf.at = Date.now(); this.mtf.ranAt = performance.now(); this.x.saveMtfCache(this.mtf);
+    this._consAt = 0; this._forceSide = true; this.renderSide();
   }
-  mtfKey() { return JSON.stringify([this.st.source, this.st.symbol, this.st.mt5Symbol, this.st.sig, this.st.ind]); }
+  mtfKey() { return this.x.mtfKey(); }
 
   /* ---------- signal alerts ---------- */
   checkAlert() {
@@ -291,7 +303,10 @@ class App {
     this.lastAlertKey = key;
     if (!e || e.i !== this.sig.i) return; // only a signal on the newest closed candle is "new"
     const msg = `${e.dir > 0 ? 'BUY' : 'SELL'} signal · ${this.symbolLabel()} ${this.st.tf} @ ${fmtNum(e.price, this.priceDec)}`;
+    const bo = this.x.blackout();
+    if (bo) { this.toast(msg + ` — paused: high-impact news (${bo.e.title}) within ${this.st.sig.newsMin} min.`); return; }
     this.toast(msg);
+    if (this.st.sig.alert) this.x.telegram(msg + (e.sl ? ` · stop ${fmtNum(e.sl, this.priceDec)} · target ${fmtNum(e.tp, this.priceDec)}` : ''));
     if (!this.st.sig.alert) return;
     try {
       const ac = this._ac || (this._ac = new (window.AudioContext || window.webkitAudioContext)());
@@ -316,6 +331,7 @@ class App {
       $('#liveBtn').classList.toggle('show', this.chart.offset > 2);
     }
     if (now - this.lastPanelAt > 500) { this.lastPanelAt = now; this.renderSide(); }
+    this.x.tick(now);
   }
 
   /* ---------- toolbar ---------- */
@@ -474,13 +490,21 @@ class App {
         <label>Big trade = top percentile<input type="number" min="90" max="99.9" step="0.1" data-k="bigPct" value="${st.bigPct}"></label>
         <label>SMC swing length (bars each side)<input type="number" min="2" max="20" step="1" data-k="swingLen" value="${st.swingLen}"></label>
       </div>
+      <h4>Telegram alerts</h4>
+      <div class="form">
+        <label>Bot token (from @BotFather)<input type="password" autocomplete="off" data-k="tg.token" value="${esc(st.tg.token)}" placeholder="123456:ABC…"></label>
+        <label>Chat ID (from @userinfobot)<input type="text" autocomplete="off" data-k="tg.chat" value="${esc(st.tg.chat)}" placeholder="e.g. 123456789"></label>
+        <label>Send signals &amp; price alerts<select data-k="tg.on">${opt({ false: 'Off', true: 'On' }, String(!!st.tg.on))}</select></label>
+        <label>&nbsp;<button class="btn" type="button" data-tgtest>Send a test message</button></label>
+      </div>
+      <p class="hint">The token and chat ID are kept only in this browser — never in the GitHub repo. Anyone with your token can post as your bot, so don't share it. Signal messages need "Sound + notification on a new signal" switched on in the Signal tab.</p>
       <p class="hint">Settings are saved in this browser (localStorage). To change the logo, replace <code>assets/logo.svg</code>.</p>
       <div class="modal-foot"><button class="ghost" data-resetall>Reset everything</button><button data-close>Done</button></div>`;
     this.openModal('Settings', html, e => {
       const el = e.target, k = el.dataset.k; if (!k) return;
       let v = el.value;
       if (el.type === 'number') { v = parseFloat(v); if (!isFinite(v)) return; }
-      if (k === 'alignSpot') v = v === 'true';
+      if (k === 'alignSpot' || k === 'tg.on') v = v === 'true';
       if (k.includes('.')) { const [a, z] = k.split('.'); st[a][z] = v; } else st[k] = v;
       this.save();
       if (k === 'alignSpot' || k === 'metalOffset' || k === 'mt5Port') { clearTimeout(this._restartT); this._restartT = setTimeout(() => this.startProvider(), 600); }
@@ -488,6 +512,10 @@ class App {
       if (k === 'bigPct' && this.provider) this.provider.series.setBigPct(v / 100);
       this.lastCalcVersion = -1; this.dirty = true;
     });
+    $('#modal [data-tgtest]').onclick = async () => {
+      const r = await this.x.telegram('Test message — Telegram alerts are working ✅', true);
+      this.toast(r.skipped ? 'Enter the bot token and chat ID first.' : r.ok ? (r.unverified ? 'Sent — check Telegram (the browser could not confirm delivery).' : 'Test message sent to Telegram.') : 'Telegram error: ' + (r.error || 'unknown'));
+    };
     $('#modal [data-resetall]').onclick = () => {
       if (!confirm('Reset all settings and indicators to defaults?')) return;
       this.st = JSON.parse(JSON.stringify(DEFAULTS)); this.save(); this.applyTheme(); this.syncToolbar(); this.closeModal(); this.startProvider();
@@ -525,6 +553,7 @@ class App {
           <option value="htf" ${s.trend === 'htf' ? 'selected' : ''}>Higher timeframe</option>
           <option value="ema200" ${s.trend === 'ema200' ? 'selected' : ''}>EMA 200</option>
           <option value="off" ${s.trend === 'off' ? 'selected' : ''}>Off</option></select></label>
+        <label title="Pause new-signal alerts this many minutes before and after a high-impact release for your symbol. 0 = off.">News blackout (± min, 0 = off)<input type="number" min="0" max="120" step="5" data-s="newsMin" value="${s.newsMin}"></label>
         <label title="Spread + commission for one full trade (open and close), as % of price. Gold at 3,600: 0.01% ≈ $0.36.">Spread + fees per trade (% of price)<input type="number" min="0" max="1" step="0.005" data-s="cost" value="${s.cost}"></label>
       </div>
       <button class="sig-btn ghost" id="sigMtf">Test these settings on all timeframes</button>
@@ -537,10 +566,11 @@ class App {
         s[k] = el.checked;
         if (k === 'alert' && el.checked && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
       } else if (el.tagName === 'SELECT') s[k] = el.value;
-      else { const v = parseFloat(el.value); if (!(v >= 0) || (v === 0 && !['minAdx', 'cost'].includes(k))) return; s[k] = v; }
+      else { const v = parseFloat(el.value); if (!(v >= 0) || (v === 0 && !['minAdx', 'cost', 'newsMin'].includes(k))) return; s[k] = v; }
       this.save(); this.lastCalcVersion = -1; this.dirty = true;
     });
     $('#sigMtf').onclick = () => this.testAllTimeframes();
+    const xb = document.createElement('div'); $('#sigForm').insertBefore(xb, $('#sigForm .disclaimer')); this.x.buildForm(xb);
     $('#sigDraw').onclick = () => {
       const p = this.sig && this.sig.plan;
       if (!p) { this.toast('No active BUY or SELL signal right now — nothing to draw.'); return; }
@@ -578,7 +608,8 @@ class App {
       note = lean ? 'No signal yet. The other views lean one way — wait for the Signal tab to confirm.' : 'No signal, and the views don\'t agree. No trade.';
     }
     if (newsHot) note += ` News risk is ${ns.risk.toLowerCase()}: expect spikes around releases.`;
-    this._cons = { parts, verdict, dir, note }; this._consAt = now;
+    if (this.x.blackout()) verdict += ' · news blackout';
+    this._cons = { parts, verdict, dir, note, bt: this.x.bestTfLine() }; this._consAt = now;
     return this._cons;
   }
   renderConsensus() {
@@ -586,7 +617,7 @@ class App {
     return `<div class="cons" style="--c:${col(k.dir)}">
       <div class="cons-head"><span class="muted small">Overall view</span><b>${esc(k.verdict)}</b></div>
       ${k.parts.map(x => `<button class="cons-row" data-goto="${x.tab}" title="Open the ${x.tab} tab"><span>${x.name}</span><b style="color:${col(x.dir)}">${x.dir > 0 ? '▲' : x.dir < 0 ? '▼' : '•'} ${esc(x.txt)}</b></button>`).join('')}
-      <p class="small muted">${esc(k.note)}</p></div>`;
+      <p class="small muted">${esc(k.note)}</p>${k.bt ? `<p class="small cons-bt">${esc(k.bt)}</p>` : ''}</div>`;
   }
   statsLine(st) {
     const up = this.colors.upText, dn = this.colors.downText;
@@ -622,6 +653,7 @@ class App {
         <p class="muted small">If only one period is positive, the edge is probably luck or a market phase, not a rule that works.</p>` : '';
     const span = (() => { const b = this.provider.series.bars; if (b.length < 2) return ''; const h = (b[b.length - 1].t - b[0].t) / 36e5; return h < 48 ? h.toFixed(0) + ' hours' : (h / 24).toFixed(1) + ' days'; })();
     el.innerHTML = `
+      ${this.x.blackoutHtml()}
       ${this.renderConsensus()}
       <div class="sig-badge" style="--c:${col(g.dir)}">${label}</div>
       <div class="kv"><span>Strength</span><b style="color:${col(g.dir)}">${isFinite(g.score) ? (g.score >= 0 ? '+' : '−') + pct + '%' : '—'}</b> <i class="muted">(needs ±${Math.round(g.th * 100)}%)</i></div>
@@ -636,6 +668,7 @@ class App {
         <div class="kv"><span>Stop-loss</span><b style="color:${dn}">${fmtNum(p.sl, dec)}</b> <i class="muted">(${this.st.sig.sl} × ATR = ${fmtNum(Math.abs(p.entry - p.sl), dec)})</i></div>
         <div class="kv"><span>Take-profit</span><b style="color:${up}">${fmtNum(p.tp, dec)}</b> <i class="muted">(${this.st.sig.tp} × ATR)</i></div>
         <div class="kv"><span>Risk : reward</span>1 : ${p.rr.toFixed(2)}</div>` : ''}
+      ${this.x.riskHtml(p)}
       <h4>Filters</h4>
       <div class="kv"><span>Ranging filter</span>${F.minAdx ? `ADX ${isFinite(F.adx) ? F.adx.toFixed(0) : '—'} ${F.adx >= F.minAdx ? '≥' : '<'} ${F.minAdx} → <b style="color:${F.adx >= F.minAdx ? up : dn}">${F.adx >= F.minAdx ? 'trending, allowed' : 'ranging, blocked'}</b>` : 'off'}</div>
       <div class="kv"><span>Trend filter</span>${trendTxt}</div>
@@ -649,11 +682,13 @@ class App {
         <div class="kv"><span>Costs</span>${F.costPct}% per trade ≈ ${isFinite(st.avgCostR) ? st.avgCostR.toFixed(2) : '—'}R each</div>
         <div class="kv"><span>Profit factor</span>${isFinite(st.pf) ? st.pf.toFixed(2) : '—'} <i class="muted">(above 1 = made money)</i></div>
         <div class="kv"><span>Worst drawdown</span>${st.maxDD.toFixed(1)}R <i class="muted">· longest losing run ${st.maxStreak}</i></div>
+        <canvas class="eq" id="eqCurve"></canvas>
         ${split}
         <p class="muted small">Tested on the ${this.provider.series.bars.length} candles loaded (about ${span}), with the stop, target, filters and costs above. Still a small sample — use the all-timeframe test below for a wider check.</p>
-        <div class="sig-hist">${g.events.slice(-8).reverse().map(x => `<div class="kv"><span>${fmtT(x.t)}</span><b style="color:${col(x.dir)}">${x.dir > 0 ? 'BUY' : 'SELL'}</b> ${fmtNum(x.price, dec)} <i class="${x.result === 'win' ? 'up' : x.result === 'loss' ? 'dn' : 'muted'}">${x.result}</i></div>`).join('')}</div>`
+        <div class="sig-hist">${g.events.slice(-8).reverse().map(x => `<div class="kv"><span>${fmtT(x.t)}</span><b style="color:${col(x.dir)}">${x.dir > 0 ? 'BUY' : 'SELL'}</b> ${fmtNum(x.price, dec)} <i class="${x.result === 'win' ? 'up' : x.result === 'loss' ? 'dn' : 'muted'}">${x.result}</i>${this.x.nearNews(x.t) ? ' <i class="newstag" title="Within the news blackout window of a high-impact release">news</i>' : ''}</div>`).join('')}</div>`
         : '<p class="muted">No signals on the loaded history with these settings. Try lowering "Agreement needed" or "Min. ADX".</p>'}
       ${this.renderMtf()}`;
+    this.x.drawEquity(el.querySelector('#eqCurve'), g.events, st.cutT);
     el.querySelectorAll('[data-goto]').forEach(b => { b.onclick = () => { const t = document.querySelector(`#sideTabs [data-tab="${b.dataset.goto}"]`); if (t) t.click(); }; });
   }
   renderMtf() {
@@ -671,6 +706,7 @@ class App {
     else if (this.sideTab === 'news') { const now = performance.now(); if (this._forceSide || !this._newsAt || now - this._newsAt > 15000) { this._newsAt = now; this.news.render($('#side-news')); } }
     else if (this.sideTab === 'ai') { const now = performance.now(); if (this._forceSide || !this._aiAt || now - this._aiAt > 5000) { this._aiAt = now; this.ai.render($('#side-ai')); } }
     else if (this.sideTab === 'tape') this.renderTape();
+    else if (this.sideTab === 'journal' && this._forceSide) this.x.renderJournal($('#side-journal'));
     this._forceSide = false;
   }
   renderTape() {

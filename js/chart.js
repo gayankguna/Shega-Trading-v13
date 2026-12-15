@@ -325,6 +325,7 @@ class Chart {
     if (calc && I.sniper && I.sniper.on) this.drawSniper(bars, calc, i0, i1, C);
     if (calc && I.ddiv && I.ddiv.on) this.drawDeltaDiv(bars, calc, i0, i1, C);
     if (I.news && I.news.on) this.drawNews(bars, C);
+    if (this.app.x) this.app.x.drawChart(this, bars, C);
     if (this.predOn()) this.drawPrediction(bars, C);
     if (this.app.draw) this.app.draw.render(ctx, C);
 
