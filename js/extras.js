@@ -69,7 +69,7 @@ const EXTRAS = (() => {
       if (!this.htfBusy && now - this.htfAt > 60e3 && this.app.provider && this.app.provider.series.bars.length) this.refreshHTF();
       this.autoMtf(now);
     }
-    onProviderStart() { this.htf = null; this.daily = null; this.htfAt = -Infinity; this.lastPx = NaN; this.renderStrip(); }
+    onProviderStart() { this.htf = null; this.daily = null; this.dailyBars = null; this.htfAt = -Infinity; this.lastPx = NaN; this.renderStrip(); }
 
     /* ================= 1) auto all-timeframe test + best-timeframe hint + equity curve ================= */
     mtfKey() {
@@ -77,8 +77,8 @@ const EXTRAS = (() => {
       for (const [k, v] of Object.entries(st.ind)) if (!NON_VOTING.includes(k)) ind[k] = v;
       return JSON.stringify(['v14b', this.symKey(), st.alignSpot, st.metalOffset, { th: s.th, minVotes: s.minVotes, sl: s.sl, tp: s.tp, minAdx: s.minAdx, trend: s.trend, cost: s.cost, exit: s.exit }, ind]);
     }
-    loadMtfCache(key) {
-      try { const c = JSON.parse(localStorage.getItem(MTF_STORE)); if (c && c[key] && Date.now() - c[key].at < MTF_MAX_AGE) return c[key]; } catch (e) { /* ignore */ }
+    loadMtfCache(key) { // (a saved NaN comes back as null, so turn it into NaN again)
+      try { const c = JSON.parse(localStorage.getItem(MTF_STORE)); if (c && c[key] && Date.now() - c[key].at < MTF_MAX_AGE) { for (const r of c[key].rows) if (r.st) for (const k of ['winRate', 'breakEven', 'pf', 'avgR', 'avgCostR']) if (r.st[k] === null) r.st[k] = NaN; return c[key]; } } catch (e) { /* ignore */ }
       return null;
     }
     saveMtfCache(m) {
@@ -224,6 +224,8 @@ const EXTRAS = (() => {
         const wt = sh(tfs, [11, 9, 15, 10, 11, 9, 13, 19], 'Timeframes');
         for (const [ref, c] of Object.entries(wt)) if (/^[DE]\d+$/.test(ref) && ref !== 'D1' && ref !== 'E1' && c.t === 'n') c.z = '0%';
         sh(jr, [17, 12, 10, 9, 11, 11, 11, 11, 17, 7, 8, 11, 10, 40], 'Journal');
+        const demo = this.app.day ? this.app.day.demo.rows() : [];
+        sh([['Opened', 'Symbol', 'Direction', 'Lots', 'Entry', 'Stop', 'Target', 'Exit', 'Closed', 'Closed by', 'P/L ($)', 'R', 'Balance ($)', 'Near big news']].concat(demo), [17, 22, 9, 7, 11, 11, 11, 11, 17, 14, 11, 7, 12, 13], 'Demo trades');
         X.writeFile(wb, `Pulse ${sym} ${tf} ${new Date().toISOString().slice(0, 10)}.xlsx`);
       } catch (err) {
         // offline fallback: the trades as CSV
@@ -407,6 +409,7 @@ const EXTRAS = (() => {
         if (!bars || !bars.length) bars = TF_MS[tf] >= p.series.ms ? this.aggregate(own, TF_MS[tf]) : null;
         if (this.symKey() !== key) { this.htfBusy = false; return; }
         res[tf] = { dir: this.trendOf(bars), cur: tf === app.st.tf };
+        if (tf === '1d') this.dailyBars = bars;
         if (tf === '1d' && bars && bars.length >= 2) { const y = bars[bars.length - 2]; this.daily = { t: y.t, h: y.h, l: y.l, c: y.c }; }
       }
       this.htf = res; this.htfBusy = false; this.renderStrip(); app.dirty = true;
@@ -478,6 +481,7 @@ const EXTRAS = (() => {
         }
       }
       for (const a of this.alertsHere()) hLine(a.price, `🔔 ${this.fmt(a.price)}`, '#f5b83d', [5, 3]);
+      if (this.app.day) this.app.day.drawChart(ch, C, hLine, idxOfT);
       ctx.restore();
     }
 
@@ -660,7 +664,7 @@ const EXTRAS = (() => {
         if (blob) shots[j.id] = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
       }
       const st = JSON.parse(JSON.stringify(this.app.st)); if (st.tg) st.tg.token = ''; // never put the bot token in a file
-      const data = { app: 'Pulse Terminal', version: 14, saved: new Date().toISOString(), journal: this.journal, shots, settings: st };
+      const data = { app: 'Pulse Terminal', version: 14, saved: new Date().toISOString(), journal: this.journal, shots, settings: st, demo: this.app.day ? this.app.day.demo.s : null };
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
       a.download = `Pulse backup ${new Date().toISOString().slice(0, 10)}.json`; a.click();
       this.app.toast(`Backup saved: ${this.journal.length} trades, ${Object.keys(shots).length} screenshots and your settings (without the Telegram token).`);
@@ -672,6 +676,7 @@ const EXTRAS = (() => {
       for (const j of data.journal) if (j && j.id && !have.has(j.id)) { this.journal.push(j); added++; }
       for (const [id, url] of Object.entries(data.shots || {})) { try { await idb.put(id, await (await fetch(url)).blob()); } catch (e) { /* skip */ } }
       this.saveJournal(); this.renderJournalList();
+      if (data.demo && this.app.day) this.app.day.demo.restore(data.demo);
       if (data.settings && confirm(`Added ${added} trades from the backup. Also restore the settings saved in it (indicators, signal and risk settings, alerts)?`)) {
         const tok = this.app.st.tg && this.app.st.tg.token; const s = data.settings; if (s.tg) s.tg.token = tok || '';
         localStorage.setItem('pulse.settings.v1', JSON.stringify(s)); location.reload(); return;
