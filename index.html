@@ -22,7 +22,7 @@
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="stylesheet" href="css/style.css?v=15">
+  <link rel="stylesheet" href="css/style.css?v=16">
 </head>
 <body data-theme="dark">
   <header class="toolbar">
@@ -80,15 +80,17 @@
         <button data-tab="ai" title="AI chart analyst">AI</button>
         <button data-tab="news" title="News & economic calendar">News</button>
         <button data-tab="insights">Insights</button>
+        <button data-tab="demo" title="Demo trading — practise with virtual money">Demo</button>
         <button data-tab="journal" title="Trade journal">Journal</button>
         <button data-tab="tape">Tape</button>
-        <button data-tab="help">Help</button>
+        <button data-tab="help" title="Help" aria-label="Help">?</button>
         <button id="sideToggle" class="collapse" title="Hide / show panel" aria-label="Toggle side panel">⇥</button>
       </div>
       <div class="side-body" id="side-signal"><div id="sigLive"></div><div id="sigForm"></div></div>
       <div class="side-body hidden" id="side-ai"></div>
       <div class="side-body hidden" id="side-news"></div>
       <div class="side-body hidden" id="side-insights"></div>
+      <div class="side-body hidden" id="side-demo"></div>
       <div class="side-body hidden" id="side-journal"></div>
       <div class="side-body hidden" id="side-tape"></div>
       <div class="side-body hidden" id="side-help">
@@ -107,6 +109,12 @@
         <p>Marks precise entries that follow the trend: price and the 21 EMA on the right side of the 50 EMA, a pullback (price touches the 21 EMA or RSI 7 dips), then a candle that breaks the previous candle's high/low with RSI turning — and, when order-flow data exists, with that candle's delta agreeing. The dashed ticks show its stop (beyond the last 5-bar swing) and a 2R target. It also votes in the Signal tab for 3 bars.</p>
         <h4>Δ Delta divergence</h4>
         <p><b>Swing divergence</b> (line + label): price makes a higher high but CVD a lower high (orange, bearish), or a lower low while CVD makes a higher low (teal, bullish) — the move isn't backed by aggressive orders. The same line is drawn in the CVD pane. <b>Absorption</b> (small diamond, circled in the Delta pane): a 10-bar high closed with negative delta, or a 10-bar low with positive delta.</p>
+        <h4>⚡ News reaction</h4>
+        <p>At the top of the <b>News</b> tab. <b>Before</b> a big release it shows a countdown, what a higher or lower number usually does, and how far price usually moves, measured on this year's releases (retail sales, CPI, PPI, jobs, Fed). <b>After</b> it, type in the actual number and watch the label: <b>Continuing</b> (outside the pre-news range and keeping at least half the move), <b>Fading</b> (gave back more than half), <b>Fakeout</b> (back inside the range, or both sides hit) or <b>No breakout</b>. The orange lines and box on the chart are the 30-minute pre-news range and the usual 15 and 60-minute moves. It tells you how far, not which way.</p>
+        <h4>Daily range meter</h4>
+        <p>In the Signal tab: how much of a normal day's high-to-low range (average of the last 14 days) is already used. Days start at 00:00 UTC.</p>
+        <h4>Demo trading</h4>
+        <p>The <b>Demo</b> tab trades virtual money on live prices: market and waiting orders, stop and target, close half, stop to entry, and your results. Nothing is sent to a broker. Buys open at the ask and close at the bid, and the spread gets wider around big news. It starts with the account size from the Signal tab.</p>
         <h4>📅 News & fundamental analysis</h4>
         <p>The News tab lists this week's economic calendar for the currencies that move your symbol (gold, silver and crypto: USD), with forecast / previous, a countdown, a news-risk level and what each release usually does to the price. Red / orange dashed lines on the chart mark high / medium impact events, also in the future space on the right. The calendar is copied from the free ForexFactory feed every 3 hours by a GitHub Action in this repo.</p>
         <h4>🤖 AI analyst</h4>
@@ -204,15 +212,16 @@
   </div>
   <div id="toast" class="toast"></div>
 
-  <script src="js/indicators.js?v=15"></script>
-  <script src="js/smc.js?v=15"></script>
-  <script src="js/signals.js?v=15"></script>
-  <script src="js/data.js?v=15"></script>
-  <script src="js/chart.js?v=15"></script>
-  <script src="js/drawings.js?v=15"></script>
-  <script src="js/news.js?v=15"></script>
-  <script src="js/ai.js?v=15"></script>
-  <script src="js/extras.js?v=15"></script>
-  <script src="js/app.js?v=15"></script>
+  <script src="js/indicators.js?v=16"></script>
+  <script src="js/smc.js?v=16"></script>
+  <script src="js/signals.js?v=16"></script>
+  <script src="js/data.js?v=16"></script>
+  <script src="js/chart.js?v=16"></script>
+  <script src="js/drawings.js?v=16"></script>
+  <script src="js/news.js?v=16"></script>
+  <script src="js/ai.js?v=16"></script>
+  <script src="js/extras.js?v=16"></script>
+  <script src="js/daytrade.js?v=16"></script>
+  <script src="js/app.js?v=16"></script>
 </body>
 </html>
