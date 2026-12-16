@@ -148,6 +148,9 @@ class App {
     this.news = new NEWS.News(this);
     this.ai = new AI.Analyst(this);
     this.x = new EXTRAS.Extras(this);
+    this.day = new DAY.Day(this);
+    for (const ev of ['beforeunload', 'pagehide']) window.addEventListener(ev, () => { this.leaving = true; });
+    window.addEventListener('pageshow', () => { this.leaving = false; });
     this.buildToolbar();
     this.bindSide();
     this.startProvider();
@@ -231,7 +234,7 @@ class App {
       p.series.setBigPct(this.st.bigPct / 100);
       this.provider = p; this.loadingText = 'Loading ' + this.st.symbol + ' from Binance…';
       p.start().catch(err => {
-        if (this.provider !== p) return;
+        if (this.provider !== p || this.leaving) return; // a page refresh also cancels the download: keep the chosen source
         console.error(err);
         this.toast(`Couldn't reach Binance (${err.message || err}). Switched to the demo market.`);
         this.st.source = 'demo'; this.save(); this.syncToolbar(); this.startProvider();
@@ -640,7 +643,7 @@ class App {
     const span = (() => { const b = this.provider.series.bars; if (b.length < 2) return ''; const h = (b[b.length - 1].t - b[0].t) / 36e5; return h < 48 ? h.toFixed(0) + ' hours' : (h / 24).toFixed(1) + ' days'; })();
     el.innerHTML = `
       ${this.x.blackoutHtml()}${this.x.guardHtml()}
-      ${this.renderConsensus()}
+      ${this.renderConsensus()}${this.day.signalHtml()}
       <div class="sig-badge" style="--c:${col(g.dir)}">${label}</div>
       <div class="kv"><span>Strength</span><b style="color:${col(g.dir)}">${isFinite(g.score) ? (g.score >= 0 ? '+' : '−') + pct + '%' : '—'}</b> <i class="muted">(needs ±${Math.round(g.th * 100)}%)</i></div>
       <div class="meter sig-meter"><div class="mid"></div><div class="meter-fill" style="left:${g.score >= 0 ? 50 : 50 - pct / 2}%;width:${pct / 2}%;background:${col(g.dir)}"></div></div>
@@ -691,7 +694,8 @@ class App {
   renderSide() {
     if (this.sideTab === 'signal') this.renderSignal();
     else if (this.sideTab === 'insights') this.renderInsights();
-    else if (this.sideTab === 'news') { const now = performance.now(); if (this._forceSide || !this._newsAt || now - this._newsAt > 15000) { this._newsAt = now; this.news.render($('#side-news')); } }
+    else if (this.sideTab === 'news') { const now = performance.now(); const full = this._forceSide || !this._newsAt || now - this._newsAt > 15000; if (full) this._newsAt = now; this.day.renderNews($('#side-news'), full); }
+    else if (this.sideTab === 'demo') this.day.demo.render();
     else if (this.sideTab === 'ai') { const now = performance.now(); if (this._forceSide || !this._aiAt || now - this._aiAt > 5000) { this._aiAt = now; this.ai.render($('#side-ai')); } }
     else if (this.sideTab === 'tape') this.renderTape();
     else if (this.sideTab === 'journal' && this._forceSide) this.x.renderJournal($('#side-journal'));
