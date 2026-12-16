@@ -52,26 +52,32 @@ const NEWS = (() => {
       this.load(); setInterval(() => this.load(), 30 * 60 * 1000);
     }
     async load() {
-      for (const url of SOURCES) {
+      // read every copy of the calendar and use the newest one
+      const got = await Promise.all(SOURCES.map(async url => {
         try {
-          const r = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Math.floor(Date.now() / 6e5), { cache: 'no-store' });
+          const r = await fetch(url + '?t=' + Math.floor(Date.now() / 6e5), { cache: 'no-store' });
           if (!r.ok) throw new Error('HTTP ' + r.status);
           const j = await r.json(), list = Array.isArray(j) ? j : j.events || [];
           if (!list.length) throw new Error('empty');
-          this.updated = j.updated || null; this.error = null;
-          const seen = new Set();
-          this.raw = list.filter(e => { const k = e.title + e.country + e.date; if (seen.has(k)) return false; seen.add(k); return true; })
-            .map(e => ({ title: e.title, country: e.country, t: Date.parse(e.date), impact: e.impact, forecast: e.forecast || '', previous: e.previous || '', actual: e.actual || '' }))
-            .filter(e => isFinite(e.t)).sort((a, z) => a.t - z.t);
-          this.refresh(); return;
-        } catch (err) { this.error = String(err.message || err); }
+          return { list, updated: j.updated || null };
+        } catch (err) { this.error = String(err.message || err); return null; }
+      }));
+      const best = got.filter(Boolean).sort((a, z) => (Date.parse(z.updated) || 0) - (Date.parse(a.updated) || 0))[0];
+      if (best) {
+        this.updated = best.updated; this.error = null;
+        const seen = new Set();
+        this.raw = best.list.filter(e => { const k = e.title + e.country + e.date; if (seen.has(k)) return false; seen.add(k); return true; })
+          .map(e => ({ title: e.title, country: e.country, t: Date.parse(e.date), impact: e.impact, forecast: e.forecast || '', previous: e.previous || '', actual: e.actual || '' }))
+          .filter(e => isFinite(e.t)).sort((a, z) => a.t - z.t);
+        this.refresh(); return;
       }
       this.app.dirty = true;
     }
     /* re-tag events for the symbol now on the chart (call after a symbol change) */
     refresh() {
       const ex = this.ex = exposure(this.symbolKey());
-      this.events = (this.raw || []).map(e => ({ ...e, relevant: e.country in ex.map, ...this.analyse(e, ex) }));
+      const day = this.app.day;
+      this.events = (this.raw || []).map(r => (day && !r.actual ? { ...r, actual: day.react.actualOf(r) } : r)).map(e => ({ ...e, relevant: e.country in ex.map, ...this.analyse(e, ex) }));
       this.app.dirty = true; this.app._newsAt = 0; // redraw the News tab now
     }
     symbolKey() { const st = this.app.st; return st.source === 'demo' ? st.demoSymbol : st.source === 'mt5' ? st.mt5Symbol : st.symbol; }
@@ -157,10 +163,11 @@ const NEWS = (() => {
             <div class="ev-nums">${e.actual ? `Actual <b>${esc(e.actual)}</b> · ` : ''}Forecast <b>${esc(e.forecast || '—')}</b> · Previous <b>${esc(e.previous || '—')}</b></div>
             ${e.fa ? `<div class="ev-fa">${esc(e.fa)}</div>` : ''}
           </div>`).join('') : '<p class="muted">No events for this filter this week.</p>'}
+        ${this.updated && now - Date.parse(this.updated) > 864e5 ? `<p class="blackout">⚠ This calendar copy is ${Math.floor((now - Date.parse(this.updated)) / 36e5)} hours old, so new or moved events may be missing.</p>` : ''}
         <p class="muted small">Calendar: ForexFactory weekly feed${this.updated ? ', copied ' + fmtT(Date.parse(this.updated)) : ''}. Times in ${app.st.tz === 'utc' ? 'UTC' : 'your local time'}. Red / orange lines on the chart mark high / medium events (📅 News button).</p>
         <p class="disclaimer">The fundamental notes are general rules of thumb about how these releases usually move markets — not a forecast and not financial advice.</p>`;
       el.querySelector('.news-filter').onclick = ev => { const b = ev.target.closest('button'); if (!b) return; this.filter = b.dataset.f; this.render(el); };
     }
   }
-  return { News, exposure, classify };
+  return { News, exposure, classify, num };
 })();
