@@ -57,6 +57,7 @@ const TRADEVIEW = (() => {
       else if (app.scalp) {
         const [st] = app.scalp.status(now), h = ch.dateParts(Date.UTC(2026, 11, 16, SCALP.RULE.from)); col = C.muted;
         txt = `○ No open trade · auto ${st === 'PAUSED' && !SCALP.inHours(now) ? `starts ${pad2(h.h)}:${pad2(h.m)} weekdays` : st.toLowerCase()}`;
+        const v = app.scalp.view; if (v && v.sc) txt += ` · ${v.d > 0 ? 'BUY' : 'SELL'} ${v.n}/14`;
       } else { col = C.muted; txt = '○ No open trade'; }
       ctx.font = '700 11px Inter, system-ui, sans-serif'; const w = ctx.measureText(txt).width + 18, bx = W - w - 6, by = y0 + 22;
       ctx.fillStyle = hexA(C.bg, 0.92); ctx.strokeStyle = col; ctx.lineWidth = 1.2; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(bx, by, w, 22, 6); else ctx.rect(bx, by, w, 22); ctx.fill(); ctx.stroke();
