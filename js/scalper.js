@@ -4,15 +4,20 @@
 'use strict';
 
 const SCALP = (() => {
-  const MIN = 60e3, KEY = 'pulse.scalp.v1', VERSION = 1;
+  const MIN = 60e3, KEY = 'pulse.scalp.v1', VERSION = 2;
   const fin = v => typeof v === 'number' && isFinite(v);
 
-  /* ---------- the rule (chosen on the first 80% of 81 days of gold, then checked once on the last 20%) ----------
-     BUY : a 1m candle closes below the lower band, the next closes back above it, and the 1h trend is up.
-     SELL: the mirror image. Weekdays 07:00–17:00 UTC. Stop 4 × ATR, target 8 × ATR, closed after 4 hours at the latest. */
-  const RULE = { bb: 20, dev: 2.2, atr: 14, sl: 4, tp: 8, maxMin: 240, from: 7, to: 17 };
-  const RESEARCH = 'Gold, 27 Sep – 17 Dec 2026, 0.01% cost per trade. Rule picked from 84 tested combinations.';
-  const RESEARCH_ROWS = [['Gold, 81 days', 336, 41, 39.9], ['… last 20% (unseen)', 73, 37, 2.1], ['… only BUY', 162, null, -11.8], ['… only SELL', 174, null, 51.7], ['Silver, 40 days', 155, 37, -0.4], ['Bitcoin, 40 days', 180, 36, -1.8], ['Ethereum, 40 days', 170, 36, 0.7]];
+  /* ---------- the rule ----------
+     Trigger: a liquidity sweep (price wicks through a swing high / low, then closes back inside).
+     It only becomes a signal when three groups agree with its direction: at least 4 of 6 indicators,
+     3 of 5 Smart Money checks and 2 of 3 volume checks. Weekdays 07:00–17:00 UTC.
+     Stop 3 × ATR, target 4.5 × ATR, closed after 4 hours at the latest. */
+  const RULE = { atr: 14, sl: 3, tp: 4.5, maxMin: 240, from: 7, to: 17, need: [4, 3, 2] };
+  const GROUPS = ['Indicators', 'Smart Money', 'Volume'];
+  const CHECKS = [['1h trend', 0], ['EMA 50/200', 0], ['SuperTrend', 0], ['VWAP side', 0], ['MACD turning', 0], ['RSI turning', 0], ['1m structure (BOS/CHoCH)', 1], ['15m structure', 1], ['Liquidity sweep', 1], ['Order block touched', 1], ['Discount / premium', 1], ['Volume above average', 2], ['Delta agrees', 2], ['CVD agrees', 2]];
+  const TOTAL = [6, 5, 3];
+  const RESEARCH = 'Gold 1-minute candles, 11 Dec 2025 – 17 Dec 2026, 0.01% cost per trade. Settings picked from about 125 tested combinations without looking at the last 3 months.';
+  const RESEARCH_ROWS = [['Gold, 1 year', 202, 45, 6.9], ['… last 3 months (unseen)', 52, 37, -8.6], ['… only BUY', 107, null, -7.2], ['… only SELL', 95, null, 14.1], ['Sweeps without the checks, 1 year', 2078, 40, -142.2], ['Silver, 6 months', 125, 44, -3.0], ['Bitcoin, 6 months', 82, 38, -10.5], ['Ethereum, 6 months', 121, 36, -17.7]];
 
   const inHours = t => { const d = new Date(t), h = d.getUTCHours(), w = d.getUTCDay(); return w > 0 && w < 6 && h >= RULE.from && h < RULE.to; };
 
@@ -26,12 +31,36 @@ const SCALP = (() => {
     }
     return out;
   }
-  function features(b) { const bb = TA.bollinger(b, RULE.bb, RULE.dev); return { up: bb.up, lo: bb.lo, atr: TA.atr(b, RULE.atr), adx: TA.adx(b, 14).adx, trend: trend1h(b) }; }
+  function candles(b, m) { // 1m → m-minute candles
+    const out = []; let key = null, c = null;
+    for (const x of b) { const k = Math.floor(x.t / (m * MIN)); if (k !== key) { if (c) out.push(c); c = { t: k * m * MIN, o: x.o, h: x.h, l: x.l, c: x.c, v: x.v }; key = k; } else { c.h = Math.max(c.h, x.h); c.l = Math.min(c.l, x.l); c.c = x.c; c.v += x.v; } }
+    if (c) out.push(c); return out;
+  }
+  function structure(smc, N) { const a = new Int8Array(N), e = smc.structure; let k = 0, d = 0; for (let i = 0; i < N; i++) { while (k < e.length && e[k].i1 <= i) d = e[k++].dir; a[i] = d; } return a; }
+  // everything below uses only candles that had closed at that moment (no looking ahead)
+  function features(b) {
+    const N = b.length, c = b.map(x => x.c), atr = TA.atr(b, RULE.atr), S = SMC.compute(b, 5, atr);
+    const F = { atr, adx: TA.adx(b, 14).adx, trend: trend1h(b), e50: TA.ema(c, 50), e200: TA.ema(c, 200), st: TA.supertrend(b, 10, 3).dir, vwap: TA.vwap(b).vwap, mh: TA.macd(b, 12, 26, 9).hist, rsi: TA.rsi(b, 14), vs: TA.sma(b.map(x => x.v), 20), cvd: TA.cvd(b) };
+    F.s1 = structure(S, N); F.sweep = new Int8Array(N); for (const e of S.sweeps) F.sweep[e.i] = e.dir;
+    F.zone = new Int8Array(N); for (const o of S.obs) if (o.mitigated) F.zone[o.end] = o.dir;
+    const q = candles(b, 15), d15 = structure(SMC.compute(q, 3, TA.atr(q, 14)), q.length); F.s15 = new Int8Array(N);
+    for (let i = 0, k = 0; i < N; i++) { const t = Math.floor(b[i].t / (15 * MIN)) * 15 * MIN; while (k < q.length && q[k].t < t) k++; F.s15[i] = k > 0 ? d15[k - 1] : 0; }
+    F.mid = new Float64Array(N); for (let i = 60; i < N; i++) { let hi = -Infinity, lo = Infinity; for (let j = i - 59; j <= i; j++) { if (b[j].h > hi) hi = b[j].h; if (b[j].l < lo) lo = b[j].l; } F.mid[i] = (hi + lo) / 2; }
+    return F;
+  }
+  // the 14 checks for direction d at candle i, in the order of CHECKS
+  function checks(b, F, i, d) {
+    const c = b[i].c; let swept = false, zone = false, dl = 0;
+    for (let j = i - 14; j <= i; j++) if (F.sweep[j] === d) swept = true;
+    for (let j = i - 4; j <= i; j++) if (F.zone[j] === d) zone = true;
+    for (let j = i - 2; j <= i; j++) dl += b[j].buy - b[j].sell;
+    return [F.trend[i] === d, (F.e50[i] - F.e200[i]) * d > 0, F.st[i] === d, (c - F.vwap[i]) * d > 0, (F.mh[i] - F.mh[i - 1]) * d > 0, (F.rsi[i] - F.rsi[i - 1]) * d > 0 && (d > 0 ? F.rsi[i] < 70 : F.rsi[i] > 30),
+      F.s1[i] === d, F.s15[i] === d, swept, zone, (F.mid[i] - c) * d > 0, b[i].v > 1.2 * F.vs[i], dl * d > 0, (F.cvd[i] - F.cvd[i - 20]) * d > 0];
+  }
+  const score = ck => [0, 1, 2].map(g => ck.filter((v, k) => v && CHECKS[k][1] === g).length);
   function signalAt(b, F, i) {
-    if (i < 1 || !fin(F.lo[i - 1]) || !fin(F.lo[i])) return 0;
-    if (b[i - 1].c < F.lo[i - 1] && b[i].c > F.lo[i] && F.trend[i] > 0) return 1;
-    if (b[i - 1].c > F.up[i - 1] && b[i].c < F.up[i] && F.trend[i] < 0) return -1;
-    return 0;
+    const d = i > 20 ? F.sweep[i] : 0; if (!d) return 0;
+    return score(checks(b, F, i, d)).every((n, g) => n >= RULE.need[g]) ? d : 0;
   }
   /* One trade at a time, entered at the next candle's open. A candle touching stop and target counts as the stop. */
   function backtest(b, costPct, F) {
@@ -127,13 +156,13 @@ const SCALP = (() => {
       if (b[i].t === this.lastBar) return;
       this.lastBar = b[i].t;
       const c = b.slice(0, i + 1), F = this.F = features(c);
-      this.view = { t: c[i].t, close: c[i].c, up: F.up[i], lo: F.lo[i], atr: F.atr[i], adx: F.adx[i], trend: F.trend[i], prev: c[i].c < F.lo[i] ? 1 : c[i].c > F.up[i] ? -1 : 0 };
+      const side = [1, -1].map(d => { const ck = checks(c, F, i, d), sc = score(ck); return { d, ck, sc, n: sc[0] + sc[1] + sc[2] }; }); this.view = side[1].n > side[0].n ? side[1] : side[0];
       this.bt = backtest(c, +this.app.st.sig.cost || 0, F); this.ver++; this.app.dirty = true;
       const dir = signalAt(c, F, i); if (!dir || now - (b[i].t + MIN) > 90e3) return;
-      this.onSignal(dir, F, i, now);
+      this.onSignal(dir, F, i, now, c);
     }
 
-    onSignal(dir, F, i, now) {
+    onSignal(dir, F, i, now, c) {
       if (!this.s.on || !this.owner) return;
       const why = this.reasonNot(now);
       if (why) { this.s.skips.push({ t: now, dir, why }); this.s.skips = this.s.skips.slice(-30); return this.save(); }
@@ -143,7 +172,7 @@ const SCALP = (() => {
       const skip = w => { this.s.skips.push({ t: now, dir, why: w }); this.save(); };
       if (!(lots >= 0.01)) return skip('size below 0.01 lot'); if (D.marginOf(lots, units, price, this.x.symKey()) > S.free) return skip('not enough free margin');
       const id = 'sc' + now.toString(36), p = D.open({ id, sym: this.x.symKey(), label: this.app.symbolLabel(), dec: this.app.priceDec, dir, lots, units, dSl, dTp }, price, now); D.changed();
-      this.s.log.push({ id, v: VERSION, sym: p.sym, label: p.label, dec: p.dec, dir, t: now, entry: price, sl0: p.sl, tp0: p.tp, lots, adx: +F.adx[i].toFixed(0), cost: +(q.spread / dSl).toFixed(3) });
+      this.s.log.push({ id, v: VERSION, sym: p.sym, label: p.label, dec: p.dec, dir, t: now, entry: price, sl0: p.sl, tp0: p.tp, lots, ck: checks(c, F, i, dir).map(v => (v ? 1 : 0)).join(''), adx: +F.adx[i].toFixed(0), cost: +(q.spread / dSl).toFixed(3) });
       this.s.log = this.s.log.slice(-500); this.save();
       this.app.toast(`Auto scalp (demo): ${dir > 0 ? 'BUY' : 'SELL'} ${lots.toFixed(2)} lots at ${this.x.fmt(price)}.`);
     }
@@ -202,24 +231,25 @@ const SCALP = (() => {
       if (p) return [`IN A ${p.dir > 0 ? 'BUY' : 'SELL'}`, `${p.lots.toFixed(2)} lots ${esc(p.label)} from ${fmtNum(p.entry, p.dec)} · stop ${fmtNum(p.sl, p.dec)} · target ${fmtNum(p.tp, p.dec)}`];
       const why = this.reasonNot(now); if (why) return ['PAUSED', esc(why[0].toUpperCase() + why.slice(1)) + '.'];
       if (!v) return ['LOADING', 'Waiting for enough 1-minute candles.'];
-      if (!v.trend) return ['WAITING', 'The 1-hour trend is not known yet.'];
-      const up = v.trend > 0, L = this.x.fmt(up ? v.lo : v.up);
-      return ['WAITING', v.prev === v.trend ? `Armed: the last candle closed outside the band. A close back ${up ? 'above' : 'below'} ${L} gives a ${up ? 'BUY' : 'SELL'}.` : `1h trend is ${up ? 'up, so only BUY' : 'down, so only SELL'}. Needs a 1m close ${up ? 'below' : 'above'} ${L}, then a close back inside.`];
+      const miss = GROUPS.map((g, k) => (v.sc[k] < RULE.need[k] ? `${RULE.need[k] - v.sc[k]} more ${g.toLowerCase()}` : '')).filter(Boolean);
+      return ['WAITING', `Closest side: ${v.d > 0 ? 'BUY' : 'SELL'}. Needs ${miss.length ? miss.join(', ') + ' and ' : ''}a new liquidity sweep ${v.d > 0 ? 'below a swing low' : 'above a swing high'}.`];
     }
     render() {
       const el = document.querySelector('#side-auto'); if (!el || el.classList.contains('hidden')) return;
       const now = Date.now(), C = this.app.colors, col = { up: C.upText, dn: C.downText, muted: 'var(--muted)', warn: '#f59e0b' }, r = v => `<b style="color:${v >= 0 ? C.upText : C.downText}">${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}R</b>`;
+      const board = (ck, sc) => GROUPS.map((g, k) => `<div class="kv"><span>${g}</span><b style="color:${sc[k] >= RULE.need[k] ? C.upText : 'var(--muted)'}">${sc[k]} of ${TOTAL[k]}</b> <i class="muted">needs ${RULE.need[k]}</i></div><div class="small">${CHECKS.map(([n, q], z) => q !== k ? '' : `<span style="color:${ck[z] ? C.upText : 'var(--muted)'};margin-right:8px;white-space:nowrap">${ck[z] ? '✔' : '✘'} ${n}</span>`).join(' ')}</div>`).join('');
       const [st, txt] = this.status(now), sig = st + txt + this.ver; if (sig === this._sig && el.firstChild) return; this._sig = sig;
       const hr = h => { const a = this.app.chart.dateParts(Date.UTC(2026, 11, 16, h)); return `${pad2(a.h)}:${pad2(a.m)}`; };
-      const done = this.s.log.filter(l => fin(l.R)), S = stats(done.map(l => l.R)), [vt, vc] = verdict(S);
+      const done = this.s.log.filter(l => fin(l.R) && l.v === VERSION), S = stats(done.map(l => l.R)), [vt, vc] = verdict(S);
       const line = list => { const s = stats(list.map(l => l.R)); return s.n ? `${s.n} · ${s.win.toFixed(0)}% win · ${r(s.net)}` : '<i class="muted">none</i>'; };
       const cnt = g => done.filter(l => l.rev && l.rev.grade === g).length, rec = (this.bt || []).filter(x => fin(x.R)), B = stats(rec.map(x => x.R));
       const lg = this.long && this.long.key === this.x.symKey() ? this.long : null, LS = lg && lg.list ? stats(lg.list.map(x => x.R)) : null;
       el.innerHTML = `<div class="dt-note">DEMO ONLY · virtual money. It trades by itself while this page is open and never sends a real order.</div>
         <label class="check small"><input type="checkbox" id="scOn" ${this.s.on ? 'checked' : ''}><span>Trade the scalp signal automatically in the demo account</span></label>
         <h4>Right now</h4><div class="jrow"><div class="jtop"><b>${st}</b></div><div class="small">${txt}</div></div>
+        ${this.view ? `<h4>Agreement now for a ${this.view.d > 0 ? 'BUY' : 'SELL'}</h4>${board(this.view.ck, this.view.sc)}` : ''}
         <h4>Were the signals correct?</h4><p><b style="color:${col[vc]}">${vt}</b></p>
-        ${S.n ? `<div class="kv"><span>Trades</span>${S.n} · ${S.win.toFixed(0)}% win <i class="muted">(needs about ${(100 / (RULE.tp / RULE.sl + 1) + 4).toFixed(0)}%)</i></div><div class="kv"><span>Net result</span>${r(S.net)} <i class="muted">avg ${S.avg.toFixed(2)}R</i></div>
+        ${S.n ? `<div class="kv"><span>Trades</span>${S.n} · ${S.win.toFixed(0)}% win <i class="muted">(needs about ${(110 / (RULE.tp / RULE.sl + 1)).toFixed(0)}%)</i></div><div class="kv"><span>Net result</span>${r(S.net)} <i class="muted">avg ${S.avg.toFixed(2)}R</i></div>
         ${S.n > 1 ? `<div class="kv"><span>Likely true average</span>${S.lo.toFixed(2)}R to ${S.hi.toFixed(2)}R</div>` : ''}
         ${Object.entries(GRADES).map(([g, [n, c]]) => `<div class="kv"><span style="color:${col[c]}">${n}</span>${cnt(g)}</div>`).join('')}
         <div class="kv"><span>BUY</span>${line(done.filter(l => l.dir > 0))}</div><div class="kv"><span>SELL</span>${line(done.filter(l => l.dir < 0))}</div>
@@ -227,13 +257,13 @@ const SCALP = (() => {
         ${this.findings(done)}` : '<p class="muted small">Each finished trade is checked here automatically.</p>'}
         <h4>Trades and analysis</h4>${this.s.log.length ? this.s.log.slice(-20).reverse().map(l => { const g = l.rev && GRADES[l.rev.grade]; return `<div class="jrow"><div class="jtop"><b style="color:${l.dir > 0 ? C.upText : C.downText}">${l.dir > 0 ? 'BUY' : 'SELL'}</b> ${esc(l.label)} <span class="muted">${this.when(l.t)}</span></div>
           <div class="small">${fmtNum(l.entry, l.dec)} → ${fin(l.exit) ? `${fmtNum(l.exit, l.dec)} · ${esc(l.why)} · ${r(l.R)} · ${this.x.money(l.pl)}` : l.gone ? '<i class="muted">removed (demo account was reset)</i>' : '<i class="muted">open</i>'}</div>
-          ${g ? `<div class="small"><b style="color:${col[g[1]]}">${g[0]}</b> — ${l.rev.text}${l.rev.final || l.rev.grade === 'right' ? '' : ' <i class="muted">(final check one hour after the exit)</i>'}</div><div class="small muted">Best +${l.rev.best.toFixed(1)}R · worst −${Math.abs(l.rev.worst).toFixed(1)}R · ADX ${l.adx} · spread ${(l.cost * 100).toFixed(0)}% of risk</div>` : ''}</div>`; }).join('') : '<p class="muted small">No automatic trades yet.</p>'}
+          ${g ? `<div class="small"><b style="color:${col[g[1]]}">${g[0]}</b> — ${l.rev.text}${l.rev.final || l.rev.grade === 'right' ? '' : ' <i class="muted">(final check one hour after the exit)</i>'}</div>${l.ck ? `<div class="small muted">Agreed: ${score([...l.ck].map(Number)).map((n, k) => `${GROUPS[k].toLowerCase()} ${n}/${TOTAL[k]}`).join(' · ')}. Missing: ${CHECKS.filter((q, z) => l.ck[z] !== '1').map(q => q[0]).join(', ') || 'nothing'}</div>` : ''}<div class="small muted">Best +${l.rev.best.toFixed(1)}R · worst −${Math.abs(l.rev.worst).toFixed(1)}R · ADX ${l.adx} · spread ${(l.cost * 100).toFixed(0)}% of risk</div>` : ''}</div>`; }).join('') : '<p class="muted small">No automatic trades yet.</p>'}
         ${done.length ? '<button class="sig-btn ghost" data-sc="xlsx">Download Excel (trades + analysis)</button>' : ''}
         ${this.s.skips.length ? `<h4>Signals not traded</h4>${this.s.skips.slice(-5).reverse().map(k => `<div class="kv"><span>${this.when(k.t)}</span>${k.dir > 0 ? 'BUY' : 'SELL'} <i class="muted">${esc(k.why)}</i></div>`).join('')}` : ''}
-        <h4>The rule</h4><p class="small"><b>BUY</b> when the 1-hour trend is up and a 1-minute candle closes back inside the lower Bollinger band (${RULE.bb}, ${RULE.dev}). <b>SELL</b> is the mirror image in a down-trend. Stop ${RULE.sl} × ATR, target ${RULE.tp} × ATR, out after ${RULE.maxMin / 60} hours. Weekdays ${hr(RULE.from)}–${hr(RULE.to)} on your clock. One trade at a time; your daily limits in the Journal tab apply.</p>
+        <h4>The rule</h4><p class="small">Trigger: a <b>liquidity sweep</b> — price wicks below a swing low and closes back above it (BUY), or the reverse (SELL). It must be backed by at least ${RULE.need[0]} of ${TOTAL[0]} indicators, ${RULE.need[1]} of ${TOTAL[1]} Smart Money checks and ${RULE.need[2]} of ${TOTAL[2]} volume checks. Stop ${RULE.sl} × ATR, target ${RULE.tp} × ATR, out after ${RULE.maxMin / 60} hours. Weekdays ${hr(RULE.from)}–${hr(RULE.to)} on your clock. One trade at a time; your daily limits in the Journal tab apply.</p>
         <h4>How the rule did on past prices</h4><table class="mtf"><thead><tr><th>Test</th><th>Trades</th><th>Win</th><th>Net</th></tr></thead><tbody>${RESEARCH_ROWS.map(x => `<tr><td>${x[0]}</td><td>${x[1]}</td><td>${x[2] == null ? '—' : x[2] + '%'}</td><td>${r(x[3])}</td></tr>`).join('')}
         ${B.n ? `<tr><td>Loaded candles</td><td>${B.n}</td><td>${B.win.toFixed(0)}%</td><td>${r(B.net)}</td></tr>` : ''}${LS && LS.n ? `<tr><td>Last ${lg.days} days, today</td><td>${LS.n}</td><td>${LS.win.toFixed(0)}%</td><td>${r(LS.net)}</td></tr>` : ''}</tbody></table>
-        <p class="muted small">${RESEARCH} The profit came from SELLs while gold was falling, and other markets broke even. <b>That is not a proven edge</b> — this demo run is the real test.</p>
+        <p class="muted small">${RESEARCH} <b>That is not a proven edge</b> — this demo run is the real test.</p>
         ${lg && lg.err ? `<p class="small muted">Could not load the history: ${esc(lg.err)}</p>` : ''}<button class="sig-btn ghost" data-sc="long" ${lg && lg.busy ? 'disabled' : ''}>${lg && lg.busy ? 'Loading 30 days of candles…' : 'Re-test on the last 30 days'}</button>
         <p class="disclaimer">Saved only in this browser. Signals that appear while the page is closed are not traded. Good demo results do not mean real profits. Not financial advice.</p>`;
     }
@@ -241,13 +271,17 @@ const SCALP = (() => {
       const out = [], stopped = done.filter(l => l.why === 'stop' && l.rev), early = stopped.filter(l => l.rev.grade === 'early').length, gave = stopped.filter(l => l.rev.best >= 1).length;
       if (stopped.length >= 10) { if (early / stopped.length >= 0.3) out.push(`${early} of ${stopped.length} stopped trades later reached the target: the stop may be too tight.`); if (gave / stopped.length >= 0.4) out.push(`${gave} of ${stopped.length} stopped trades were +1R ahead first: test “Breakeven at +1R”.`); }
       for (const [n, f] of [['BUY', l => l.dir > 0], ['SELL', l => l.dir < 0]]) { const s = stats(done.filter(f).map(l => l.R)); if (s.n >= 15 && s.hi < 0) out.push(`${n} signals are losing by more than normal luck.`); }
+      CHECKS.forEach(([n], k) => { // does a check really help? compare trades with and without it
+        const a = stats(done.filter(l => l.ck && l.ck[k] === '1').map(l => l.R)), z = stats(done.filter(l => l.ck && l.ck[k] !== '1').map(l => l.R));
+        if (a.n >= 15 && z.n >= 15 && (a.lo > z.avg || a.hi < z.avg)) out.push(`“${n}”: ${a.avg.toFixed(2)}R per trade when it agreed, ${z.avg.toFixed(2)}R when it did not.`);
+      });
       return out.length ? `<h4>What the trades show</h4>${out.map(o => `<p class="small">• ${o}</p>`).join('')}` : '';
     }
     async excel() {
       try {
         const X = await this.x.loadXLSX(), wb = X.utils.book_new(), d = this.s.log.filter(l => fin(l.R)), n = d.length + 1;
-        const ws = X.utils.aoa_to_sheet([['Opened', 'Symbol', 'Direction', 'Lots', 'Entry', 'Stop', 'Target', 'Exit', 'Closed', 'Closed by', 'P/L ($)', 'R', 'Verdict', 'Best (R)', 'Worst (R)', 'ADX', 'Why']].concat(d.map(l => [new Date(l.t), l.label, l.dir > 0 ? 'BUY' : 'SELL', l.lots, l.entry, l.sl0, l.tp0, l.exit, new Date(l.exitT), l.why, +l.pl.toFixed(2), +l.R.toFixed(3), l.rev ? GRADES[l.rev.grade][0].slice(2) : '', l.rev ? l.rev.best : '', l.rev ? l.rev.worst : '', l.adx, l.rev ? l.rev.text : ''])), { cellDates: true, dateNF: 'yyyy-mm-dd hh:mm' });
-        ws['!cols'] = [17, 22, 9, 7, 11, 11, 11, 11, 17, 11, 10, 8, 26, 9, 9, 6, 70].map(w => ({ wch: w }));
+        const ws = X.utils.aoa_to_sheet([['Opened', 'Symbol', 'Direction', 'Lots', 'Entry', 'Stop', 'Target', 'Exit', 'Closed', 'Closed by', 'P/L ($)', 'R', 'Verdict', 'Best (R)', 'Worst (R)', 'ADX', 'Indicators (of 6)', 'Smart Money (of 5)', 'Volume (of 3)', 'Why']].concat(d.map(l => [new Date(l.t), l.label, l.dir > 0 ? 'BUY' : 'SELL', l.lots, l.entry, l.sl0, l.tp0, l.exit, new Date(l.exitT), l.why, +l.pl.toFixed(2), +l.R.toFixed(3), l.rev ? GRADES[l.rev.grade][0].slice(2) : '', l.rev ? l.rev.best : '', l.rev ? l.rev.worst : '', l.adx, ...(l.ck ? score([...l.ck].map(Number)) : ['', '', '']), l.rev ? l.rev.text : ''])), { cellDates: true, dateNF: 'yyyy-mm-dd hh:mm' });
+        ws['!cols'] = [17, 22, 9, 7, 11, 11, 11, 11, 17, 11, 10, 8, 26, 9, 9, 6, 16, 18, 13, 70].map(w => ({ wch: w }));
         const sm = X.utils.aoa_to_sheet([['Auto scalper (demo money)', ''], ['Trades', ''], ['Wins', ''], ['Win rate', ''], ['Net R', ''], ['Average R', ''], ['Net P/L ($)', ''], ['BUY net R', ''], ['SELL net R', '']]); sm['!cols'] = [{ wch: 28 }, { wch: 14 }];
         [['B2', `COUNT(Trades!L2:L${n})`, '0'], ['B3', `COUNTIF(Trades!L2:L${n},">0")`, '0'], ['B4', 'IF(B2=0,"",B3/B2)', '0%'], ['B5', `SUM(Trades!L2:L${n})`, '0.0'], ['B6', 'IF(B2=0,"",B5/B2)', '0.00'], ['B7', `SUM(Trades!K2:K${n})`, '#,##0.00'], ['B8', `SUMIF(Trades!C2:C${n},"BUY",Trades!L2:L${n})`, '0.0'], ['B9', `SUMIF(Trades!C2:C${n},"SELL",Trades!L2:L${n})`, '0.0']].forEach(([c, f, z]) => { sm[c] = { t: 'n', f, z }; });
         X.utils.book_append_sheet(wb, sm, 'Summary'); X.utils.book_append_sheet(wb, ws, 'Trades'); X.writeFile(wb, `Pulse auto scalper ${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -260,7 +294,7 @@ const SCALP = (() => {
     }
   }
   function install(app) { if (app && app.day && !app.scalp) app.scalp = new Scalper(app); return app && app.scalp; }
-  return { RULE, features, signalAt, backtest, stats, verdict, review, inHours, install, Scalper };
+  return { RULE, CHECKS, GROUPS, TOTAL, features, checks, score, signalAt, backtest, stats, verdict, review, inHours, install, Scalper };
 })();
 // after app.js has created window.app
 if (typeof window !== 'undefined') { if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', () => SCALP.install(window.app)); else SCALP.install(window.app); }
